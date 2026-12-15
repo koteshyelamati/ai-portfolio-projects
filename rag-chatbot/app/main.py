@@ -1,0 +1,92 @@
+"""FastAPI application exposing PDF upload and RAG chat endpoints."""
+
+from __future__ import annotations
+
+from dataclasses import asdict
+from pathlib import PurePath
+
+from fastapi import FastAPI, HTTPException, UploadFile, status
+from langchain_core.embeddings import Embeddings
+from langchain_core.runnables import Runnable
+
+from app import __version__
+from app.chain import RAGChain, build_llm
+from app.config import Settings
+from app.embeddings import build_embeddings
+from app.ingest import IngestionError, load_pdf, split_documents
+from app.schemas import (
+    ChatRequest,
+    ChatResponse,
+    DocumentInfo,
+    HealthResponse,
+    UploadResponse,
+)
+from app.store import DocumentStore
+
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+
+
+def create_app(
+    settings: Settings | None = None,
+    embeddings: Embeddings | None = None,
+    llm: Runnable | None = None,
+) -> FastAPI:
+    """Build the app; dependencies are injectable so tests stay offline."""
+    settings = settings or Settings.from_env()
+    store = DocumentStore(embeddings or build_embeddings(settings), settings.store_path)
+    model = llm if llm is not None else build_llm(settings)
+    chain = RAGChain(store, llm=model, top_k=settings.top_k)
+
+    app = FastAPI(title="RAG PDF Chatbot", version=__version__)
+    app.state.store = store
+    app.state.chain = chain
+
+    @app.get("/health", response_model=HealthResponse)
+    def health() -> HealthResponse:
+        return HealthResponse(
+            status="ok",
+            documents=len(store.sources()),
+            chunks=len(store),
+            mode="llm" if model is not None else "extractive",
+        )
+
+    @app.get("/documents", response_model=list[DocumentInfo])
+    def list_documents() -> list[DocumentInfo]:
+        return [DocumentInfo(name=n, chunks=c) for n, c in store.sources().items()]
+
+    @app.post("/documents", response_model=UploadResponse, status_code=status.HTTP_201_CREATED)
+    async def upload_document(file: UploadFile) -> UploadResponse:
+        name = PurePath(file.filename or "").name
+        if not name.lower().endswith(".pdf"):
+            raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "Only .pdf files are supported")
+        data = await file.read(MAX_UPLOAD_BYTES + 1)
+        if len(data) > MAX_UPLOAD_BYTES:
+            raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "PDF exceeds the 20 MB limit")
+        try:
+            pages = load_pdf(data, name)
+        except IngestionError as exc:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+        chunks = split_documents(pages, settings.chunk_size, settings.chunk_overlap)
+        store.add(chunks)
+        return UploadResponse(name=name, pages=len(pages), chunks=len(chunks))
+
+    @app.delete("/documents/{name}", status_code=status.HTTP_204_NO_CONTENT)
+    def delete_document(name: str) -> None:
+        if store.delete(name) == 0:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, f"{name} is not indexed")
+
+    @app.post("/chat", response_model=ChatResponse)
+    def chat(request: ChatRequest) -> ChatResponse:
+        if not request.question.strip():
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "question must not be blank")
+        result = chain.ask(request.question)
+        return ChatResponse(
+            answer=result.answer,
+            citations=[asdict(c) for c in result.citations],
+            mode=result.mode,
+        )
+
+    return app
+
+
+app = create_app()
