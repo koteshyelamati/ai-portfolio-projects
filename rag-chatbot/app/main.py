@@ -61,11 +61,11 @@ def create_app(
             raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "Only .pdf files are supported")
         data = await file.read(MAX_UPLOAD_BYTES + 1)
         if len(data) > MAX_UPLOAD_BYTES:
-            raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "PDF exceeds the 20 MB limit")
+            raise HTTPException(413, "PDF exceeds the 20 MB limit")
         try:
             pages = load_pdf(data, name)
         except IngestionError as exc:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+            raise HTTPException(422, str(exc)) from exc
         chunks = split_documents(pages, settings.chunk_size, settings.chunk_overlap)
         store.add(chunks)
         return UploadResponse(name=name, pages=len(pages), chunks=len(chunks))
@@ -78,7 +78,7 @@ def create_app(
     @app.post("/chat", response_model=ChatResponse)
     def chat(request: ChatRequest) -> ChatResponse:
         if not request.question.strip():
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "question must not be blank")
+            raise HTTPException(422, "question must not be blank")
         result = chain.ask(request.question)
         return ChatResponse(
             answer=result.answer,
