@@ -25,7 +25,7 @@ class Settings:
     openai_api_key: str | None = None
     chat_model: str = "gpt-4o-mini"
     embedding_model: str = "text-embedding-3-small"
-    embedding_dim: int = field(default=512)
+    embedding_dim: int = field(default=1024)
 
     def __post_init__(self) -> None:
         if self.chunk_size <= 0:

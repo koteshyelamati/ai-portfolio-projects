@@ -17,9 +17,22 @@ _STOPWORDS = frozenset(
 )
 
 
+def stem(token: str) -> str:
+    """Very light suffix stripping so 'takes'/'take' and 'refunds'/'refund' match."""
+    if len(token) > 4 and token.endswith("ies"):
+        return token[:-3] + "y"
+    if len(token) > 5 and token.endswith("ing"):
+        return token[:-3]
+    if len(token) > 4 and token.endswith("ed"):
+        return token[:-2]
+    if len(token) > 3 and token.endswith("s") and not token.endswith("ss"):
+        return token[:-1]
+    return token
+
+
 def tokenize(text: str) -> list[str]:
-    """Lowercase word tokens with common stopwords removed."""
-    return [t for t in _TOKEN.findall(text.lower()) if t not in _STOPWORDS]
+    """Lowercase, stemmed word tokens with common stopwords removed."""
+    return [stem(t) for t in _TOKEN.findall(text.lower()) if t not in _STOPWORDS]
 
 
 class HashingEmbeddings(Embeddings):

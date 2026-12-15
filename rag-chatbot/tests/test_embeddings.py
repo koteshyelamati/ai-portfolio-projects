@@ -3,7 +3,7 @@ import math
 import pytest
 
 from app.config import Settings
-from app.embeddings import HashingEmbeddings, build_embeddings, tokenize
+from app.embeddings import HashingEmbeddings, build_embeddings, stem, tokenize
 
 
 def cosine(a, b):
@@ -12,6 +12,22 @@ def cosine(a, b):
 
 def test_tokenize_lowercases_and_drops_stopwords():
     assert tokenize("What is the Refund POLICY?") == ["refund", "policy"]
+
+
+@pytest.mark.parametrize(
+    "word, expected",
+    [("takes", "take"), ("policies", "policy"), ("shipping", "shipp"), ("issued", "issu"),
+     ("class", "class"), ("bus", "bus"), ("days", "day")],
+)
+def test_stem(word, expected):
+    assert stem(word) == expected
+
+
+def test_stemming_matches_word_variants():
+    emb = HashingEmbeddings(dim=256)
+    a = emb.embed_query("how long does shipping take")
+    b = emb.embed_query("Standard shipping takes five business days. Express takes two.")
+    assert cosine(a, b) > 0.2
 
 
 def test_embeddings_are_deterministic_and_normalised():
