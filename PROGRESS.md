@@ -21,3 +21,5 @@ items below or start **springboot-angular-tasks**.
 - 59 passing tests; server smoke-tested with curl (upload → chat with citations)
 - Fixed a retrieval bug found by tests: hashing embeddings scored "take" vs "takes" as
   unrelated; added light stemming and raised the default dimension to 1024
+- CI caught a missing `numpy` dependency (only installed locally); declared it and
+  verified in a clean venv — CI green on Python 3.11, 3.12 and 3.13
