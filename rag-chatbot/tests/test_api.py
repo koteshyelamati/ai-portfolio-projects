@@ -159,3 +159,12 @@ def test_chat_stream_reports_llm_errors():
 @pytest.mark.parametrize("payload", [{}, {"question": "   "}])
 def test_chat_stream_validates_question(client, payload):
     assert client.post("/chat/stream", json=payload).status_code == 422
+
+
+def test_min_score_setting_filters_weak_matches():
+    strict = Settings(chunk_size=200, chunk_overlap=20, top_k=2, store_path=None, min_score=0.99)
+    client = TestClient(create_app(strict, embeddings=HashingEmbeddings(dim=256), llm=None))
+    upload(client)
+    body = client.post("/chat", json={"question": "How long does express shipping take?"}).json()
+    assert body["mode"] == "none"
+    assert body["citations"] == []

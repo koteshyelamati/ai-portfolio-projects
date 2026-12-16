@@ -43,7 +43,7 @@ def create_app(
     settings = settings or Settings.from_env()
     store = DocumentStore(embeddings or build_embeddings(settings), settings.store_path)
     model = llm if llm is not None else build_llm(settings)
-    chain = RAGChain(store, llm=model, top_k=settings.top_k)
+    chain = RAGChain(store, llm=model, top_k=settings.top_k, min_score=settings.min_score)
 
     app = FastAPI(title="RAG PDF Chatbot", version=__version__)
     app.state.store = store
