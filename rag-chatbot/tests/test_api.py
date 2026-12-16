@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 from langchain_core.language_models import FakeListChatModel
@@ -109,3 +111,60 @@ def test_index_survives_restart(tmp_path):
     upload(make_client(tmp_path))
     restarted = make_client(tmp_path)
     assert restarted.get("/documents").json() == [{"name": "policy.pdf", "chunks": 2}]
+
+
+def parse_sse(text):
+    """Turn an SSE body into a list of (event, data) tuples."""
+    events = []
+    for block in text.strip().split("\n\n"):
+        fields = dict(line.split(": ", 1) for line in block.splitlines())
+        events.append((fields["event"], json.loads(fields["data"])))
+    return events
+
+
+def test_chat_stream_sends_citations_tokens_and_done():
+    client = make_client(llm=FakeListChatModel(responses=["Within 30 days [1]."]))
+    upload(client)
+    res = client.post("/chat/stream", json={"question": "refund window"})
+    assert res.status_code == 200
+    assert res.headers["content-type"].startswith("text/event-stream")
+    events = parse_sse(res.text)
+    assert events[0][0] == "citations"
+    assert events[0][1]["mode"] == "llm"
+    assert events[0][1]["citations"][0]["source"] == "policy.pdf"
+    tokens = [data["text"] for name, data in events if name == "token"]
+    assert "".join(tokens) == "Within 30 days [1]."
+    assert events[-1] == ("done", {})
+
+
+def test_chat_stream_extractive_mode(client):
+    upload(client)
+    events = parse_sse(client.post("/chat/stream", json={"question": "express shipping"}).text)
+    assert [name for name, _ in events] == ["citations", "token", "done"]
+    assert "Express shipping takes two days" in events[1][1]["text"]
+
+
+def test_chat_stream_reports_llm_errors():
+    class Boom(FakeListChatModel):
+        def _stream(self, *args, **kwargs):
+            raise RuntimeError("model unavailable")
+            yield  # pragma: no cover
+
+    client = make_client(llm=Boom(responses=["unused"]))
+    upload(client)
+    events = parse_sse(client.post("/chat/stream", json={"question": "refund window"}).text)
+    assert events[-1] == ("error", {"detail": "model unavailable"})
+
+
+@pytest.mark.parametrize("payload", [{}, {"question": "   "}])
+def test_chat_stream_validates_question(client, payload):
+    assert client.post("/chat/stream", json=payload).status_code == 422
+
+
+def test_min_score_setting_filters_weak_matches():
+    strict = Settings(chunk_size=200, chunk_overlap=20, top_k=2, store_path=None, min_score=0.99)
+    client = TestClient(create_app(strict, embeddings=HashingEmbeddings(dim=256), llm=None))
+    upload(client)
+    body = client.post("/chat", json={"question": "How long does express shipping take?"}).json()
+    assert body["mode"] == "none"
+    assert body["citations"] == []

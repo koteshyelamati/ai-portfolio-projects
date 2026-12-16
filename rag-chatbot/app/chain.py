@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 from langchain_core.documents import Document
@@ -82,15 +83,12 @@ class RAGChain:
         self.min_score = min_score
         self.llm_chain = (PROMPT | llm | StrOutputParser()) if llm is not None else None
 
-    def ask(self, question: str) -> ChatAnswer:
+    def retrieve(self, question: str) -> tuple[list[Document], list[Citation]]:
+        """Return the relevant chunks and their numbered citations."""
         question = question.strip()
         if not question:
             raise ValueError("question must not be empty")
-
         hits = self.store.search(question, k=self.top_k, min_score=self.min_score)
-        if not hits:
-            return ChatAnswer(answer=NO_ANSWER, mode="none")
-
         docs = [d for d, _ in hits]
         citations = [
             Citation(
@@ -102,11 +100,35 @@ class RAGChain:
             )
             for i, (d, score) in enumerate(hits, start=1)
         ]
+        return docs, citations
+
+    @property
+    def mode(self) -> str:
+        return "llm" if self.llm_chain is not None else "extractive"
+
+    def ask(self, question: str) -> ChatAnswer:
+        docs, citations = self.retrieve(question)
+        if not docs:
+            return ChatAnswer(answer=NO_ANSWER, mode="none")
         if self.llm_chain is None:
             return ChatAnswer(extractive_answer(question, docs), citations, "extractive")
 
         answer = self.llm_chain.invoke({"context": format_context(docs), "question": question})
         return ChatAnswer(answer.strip(), citations, "llm")
+
+    def stream(self, question: str) -> tuple[list[Citation], str, Iterator[str]]:
+        """Retrieve eagerly, then return (citations, mode, answer-chunk iterator).
+
+        Retrieval happens before the first chunk so callers can send citations
+        up front; the answer text itself is generated lazily.
+        """
+        docs, citations = self.retrieve(question)
+        if not docs:
+            return [], "none", iter([NO_ANSWER])
+        if self.llm_chain is None:
+            return citations, "extractive", iter([extractive_answer(question, docs)])
+        inputs = {"context": format_context(docs), "question": question.strip()}
+        return citations, "llm", self.llm_chain.stream(inputs)
 
 
 def build_llm(settings: Settings) -> Runnable | None:

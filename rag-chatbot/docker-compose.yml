@@ -1,0 +1,17 @@
+services:
+  rag-chatbot:
+    build:
+      context: .
+      args:
+        WITH_OPENAI: ${WITH_OPENAI:-0}
+    ports:
+      - "8000:8000"
+    environment:
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      RAG_TOP_K: ${RAG_TOP_K:-4}
+      RAG_MIN_SCORE: ${RAG_MIN_SCORE:-0.05}
+    volumes:
+      - rag-data:/data
+
+volumes:
+  rag-data:

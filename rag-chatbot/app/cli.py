@@ -40,7 +40,7 @@ def cmd_ingest(args: argparse.Namespace, settings: Settings) -> int:
 
 
 def cmd_ask(args: argparse.Namespace, settings: Settings) -> int:
-    chain = RAGChain(_store(settings), llm=build_llm(settings), top_k=settings.top_k)
+    chain = RAGChain(_store(settings), llm=build_llm(settings), top_k=settings.top_k, min_score=settings.min_score)
     result = chain.ask(args.question)
     print(result.answer)
     for c in result.citations:

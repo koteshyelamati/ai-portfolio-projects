@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Iterator
 from dataclasses import asdict
 from pathlib import PurePath
 
 from fastapi import FastAPI, HTTPException, UploadFile, status
+from fastapi.responses import StreamingResponse
 from langchain_core.embeddings import Embeddings
 from langchain_core.runnables import Runnable
 
@@ -26,6 +29,11 @@ from app.store import DocumentStore
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 
 
+def sse_event(event: str, data: object) -> str:
+    """Format one Server-Sent Event; data is JSON so newlines stay inside one line."""
+    return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
 def create_app(
     settings: Settings | None = None,
     embeddings: Embeddings | None = None,
@@ -35,7 +43,7 @@ def create_app(
     settings = settings or Settings.from_env()
     store = DocumentStore(embeddings or build_embeddings(settings), settings.store_path)
     model = llm if llm is not None else build_llm(settings)
-    chain = RAGChain(store, llm=model, top_k=settings.top_k)
+    chain = RAGChain(store, llm=model, top_k=settings.top_k, min_score=settings.min_score)
 
     app = FastAPI(title="RAG PDF Chatbot", version=__version__)
     app.state.store = store
@@ -47,7 +55,7 @@ def create_app(
             status="ok",
             documents=len(store.sources()),
             chunks=len(store),
-            mode="llm" if model is not None else "extractive",
+            mode=chain.mode,
         )
 
     @app.get("/documents", response_model=list[DocumentInfo])
@@ -84,6 +92,30 @@ def create_app(
             answer=result.answer,
             citations=[asdict(c) for c in result.citations],
             mode=result.mode,
+        )
+
+    @app.post("/chat/stream", response_class=StreamingResponse)
+    def chat_stream(request: ChatRequest) -> StreamingResponse:
+        """Stream the answer as SSE: `citations`, then `token`s, then `done`."""
+        if not request.question.strip():
+            raise HTTPException(422, "question must not be blank")
+        citations, mode, chunks = chain.stream(request.question)
+
+        def events() -> Iterator[str]:
+            yield sse_event("citations", {"mode": mode, "citations": [asdict(c) for c in citations]})
+            try:
+                for chunk in chunks:
+                    if chunk:
+                        yield sse_event("token", {"text": chunk})
+            except Exception as exc:  # surface model errors to the client mid-stream
+                yield sse_event("error", {"detail": str(exc) or type(exc).__name__})
+                return
+            yield sse_event("done", {})
+
+        return StreamingResponse(
+            events(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
     return app

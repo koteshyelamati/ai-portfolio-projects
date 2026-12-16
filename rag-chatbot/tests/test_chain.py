@@ -85,3 +85,36 @@ def test_ask_rejects_blank_question(store):
 
 def test_build_llm_is_none_offline():
     assert build_llm(Settings()) is None
+
+
+def test_stream_yields_llm_chunks_with_citations(store):
+    chain = RAGChain(store, llm=FakeListChatModel(responses=["Within 30 days [1]."]))
+    citations, mode, chunks = chain.stream("refund window")
+    parts = list(chunks)
+    assert mode == "llm"
+    assert len(parts) > 1  # FakeListChatModel streams character by character
+    assert "".join(parts) == "Within 30 days [1]."
+    assert citations[0].source == "policy.pdf"
+
+
+def test_stream_extractive_mode_yields_single_chunk(store):
+    citations, mode, chunks = RAGChain(store).stream("how long does express shipping take")
+    assert mode == "extractive"
+    assert [c.page for c in citations][0] == 2
+    assert "Express takes two" in "".join(chunks)
+
+
+def test_stream_without_matches_returns_no_answer():
+    empty = DocumentStore(HashingEmbeddings(dim=64))
+    citations, mode, chunks = RAGChain(empty).stream("anything")
+    assert (citations, mode, list(chunks)) == ([], "none", [NO_ANSWER])
+
+
+def test_stream_rejects_blank_question(store):
+    with pytest.raises(ValueError):
+        RAGChain(store).stream("  ")
+
+
+def test_mode_property(store):
+    assert RAGChain(store).mode == "extractive"
+    assert RAGChain(store, llm=FakeListChatModel(responses=["x"])).mode == "llm"
