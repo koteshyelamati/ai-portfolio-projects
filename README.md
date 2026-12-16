@@ -6,8 +6,8 @@ with its own README, tests and CI.
 
 | Project | Stack | Description | Status |
 |---|---|---|---|
-| [rag-chatbot](rag-chatbot/) | Python, FastAPI, LangChain, pypdf | Chat with your PDFs: upload documents, ask questions, get answers with page citations. Works offline or with OpenAI. | ✅ MVP complete |
-| springboot-angular-tasks | Java Spring Boot, Angular, AWS | Task manager with REST API and SPA, deployed on AWS | 🗓 Planned |
+| [rag-chatbot](rag-chatbot/) | Python, FastAPI, LangChain, pypdf, Docker | Chat with your PDFs: upload documents, ask questions, get cited answers (streamed over SSE). Works offline or with OpenAI; Docker image + App Runner deploy guide. | ✅ Complete |
+| [springboot-angular-tasks](springboot-angular-tasks/) | Java 21, Spring Boot 3, JPA, Angular, AWS | Task board: REST API with validation, RFC 7807 errors, overdue tracking; Angular SPA and AWS deployment next | 🚧 Backend done |
 | react-lambda-dashboard | React, AWS Lambda, API Gateway | Serverless metrics dashboard | 🗓 Planned |
 | langgraph-research-agent | Python, LangGraph | Multi-agent research assistant | 🗓 Planned |
 | s3-glue-pipeline | Python, AWS S3, Glue | Batch data pipeline | 🗓 Planned |
