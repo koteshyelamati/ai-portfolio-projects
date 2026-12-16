@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 # Official Python image via the ECR Public mirror: avoids Docker Hub pull limits in
 # CodeBuild/App Runner. Override with --build-arg PYTHON_IMAGE=python:3.12-slim.
 ARG PYTHON_IMAGE=public.ecr.aws/docker/library/python:3.12-slim
