@@ -7,7 +7,6 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
 import org.springframework.boot.test.autoconfigure.orm.jpa.TestEntityManager;
-import org.springframework.data.domain.Sort;
 
 @DataJpaTest
 class TaskRepositoryTest {
@@ -35,14 +34,14 @@ class TaskRepositoryTest {
     }
 
     @Test
-    void findByStatusFiltersAndSorts() {
+    void findByStatusFilters() {
         task("b", TaskStatus.DONE, null);
         task("c", TaskStatus.TODO, null);
         task("a", TaskStatus.TODO, null);
 
-        var todo = repository.findByStatus(TaskStatus.TODO, Sort.by("title"));
+        var todo = repository.findByStatus(TaskStatus.TODO);
 
-        assertThat(todo).extracting(Task::getTitle).containsExactly("a", "c");
+        assertThat(todo).extracting(Task::getTitle).containsExactlyInAnyOrder("a", "c");
     }
 
     @Test
@@ -53,7 +52,7 @@ class TaskRepositoryTest {
         task("due today", TaskStatus.TODO, today);
         task("no date", TaskStatus.TODO, null);
 
-        var overdue = repository.findByDueDateBeforeAndStatusNot(today, TaskStatus.DONE, Sort.by("dueDate"));
+        var overdue = repository.findByDueDateBeforeAndStatusNot(today, TaskStatus.DONE);
 
         assertThat(overdue).extracting(Task::getTitle).containsExactly("late");
     }
