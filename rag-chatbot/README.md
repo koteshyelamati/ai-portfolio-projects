@@ -5,7 +5,7 @@ page-level citations. Runs **fully offline** out of the box (local hashing
 embeddings + extractive answers), and switches to OpenAI embeddings and a chat
 model when `OPENAI_API_KEY` is set.
 
-**Status:** ✅ MVP complete — API, CLI, persistence, tests and CI.
+**Status:** ✅ Complete — API with SSE streaming, CLI, persistence, Docker image, tests and CI.
 
 ## Architecture
 
@@ -23,7 +23,7 @@ question ─► embed ─► top-k similarity search (min score) ─► numbered
 | `app/embeddings.py` | `HashingEmbeddings` (offline, deterministic) or `OpenAIEmbeddings` |
 | `app/store.py` | Vector store wrapper: replace/delete per source, JSON persistence |
 | `app/chain.py` | LCEL chain `prompt | llm | parser`, citations, extractive fallback |
-| `app/main.py` | FastAPI app factory and endpoints |
+| `app/main.py` | FastAPI app factory, endpoints and SSE formatting |
 | `app/cli.py` | `ingest` / `ask` / `list` commands |
 
 ## Quick start
@@ -32,7 +32,7 @@ question ─► embed ─► top-k similarity search (min score) ─► numbered
 cd rag-chatbot
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
-python -m pytest            # 59 tests, no network needed
+python -m pytest            # 73 tests, no network needed
 uvicorn app.main:app --reload
 ```
 
@@ -55,6 +55,7 @@ uvicorn app.main:app --reload     # /health now reports "mode": "llm"
 | `GET` | `/documents` | List indexed files with chunk counts |
 | `DELETE` | `/documents/{name}` | Remove a file from the index |
 | `POST` | `/chat` | `{"question": "..."}` → `{"answer", "citations", "mode"}` |
+| `POST` | `/chat/stream` | Same request; answer streamed as Server-Sent Events (see below) |
 
 ```bash
 curl -F file=@handbook.pdf localhost:8000/documents
@@ -72,6 +73,43 @@ Example response:
 }
 ```
 
+### Streaming (`/chat/stream`)
+
+The response is `text/event-stream` with three event types, in order:
+
+| Event | Data |
+|---|---|
+| `citations` | `{"mode": "llm" \| "extractive" \| "none", "citations": [...]}` — sent before generation starts |
+| `token` | `{"text": "..."}` — one per chunk from the model (a single chunk in extractive mode) |
+| `done` | `{}` — or `error` with `{"detail": "..."}` if the model fails mid-stream |
+
+```bash
+curl -N -H 'content-type: application/json' \
+     -d '{"question": "What is the refund policy?"}' localhost:8000/chat/stream
+```
+
+```
+event: citations
+data: {"mode": "llm", "citations": [{"id": 1, "source": "policy.pdf", "page": 1, ...}]}
+
+event: token
+data: {"text": "Refunds are"}
+
+event: token
+data: {"text": " issued within 30 days [1]."}
+
+event: done
+data: {}
+```
+
+## Docker
+
+```bash
+docker compose up --build     # http://localhost:8000/docs, index kept in a named volume
+```
+
+See [DEPLOY.md](DEPLOY.md) for the image details and AWS App Runner deployment via ECR.
+
 ## CLI
 
 ```bash
@@ -83,7 +121,7 @@ python -m app.cli list
 ## Configuration
 
 See `.env.example`. Key variables: `RAG_CHUNK_SIZE` (800), `RAG_CHUNK_OVERLAP` (120),
-`RAG_TOP_K` (4), `RAG_STORE_PATH` (`data/store.json`, empty = in-memory only),
+`RAG_TOP_K` (4), `RAG_MIN_SCORE` (0.05, minimum cosine similarity for a chunk to count), `RAG_STORE_PATH` (`data/store.json`, empty = in-memory only),
 `OPENAI_API_KEY`, `RAG_CHAT_MODEL`, `RAG_EMBEDDING_MODEL`.
 
 ## Design notes
@@ -92,12 +130,16 @@ See `.env.example`. Key variables: `RAG_CHUNK_SIZE` (800), `RAG_CHUNK_OVERLAP` (
   `FakeListChatModel`, so CI needs no API keys or binary fixtures.
 - **Citations:** retrieved chunks are numbered in the prompt so the model can cite `[n]`;
   the API returns the matching source file, page and score for each number.
-- **Relevance floor:** results below a minimum similarity are dropped, so unrelated
+- **Relevance floor:** results below `RAG_MIN_SCORE` are dropped, so unrelated
   questions get an honest "couldn't find" instead of a hallucinated answer.
+- **Streaming:** retrieval runs before the stream opens, so clients can render the
+  sources immediately while tokens arrive; errors after that point are sent as an
+  `error` event because the HTTP status is already committed.
 
 ## Roadmap
 
-- Streaming responses (SSE) for `/chat`
+- ~~Streaming responses (SSE) for `/chat`~~ ✅
+- ~~Dockerfile and AWS deployment notes (App Runner)~~ ✅
 - Swap the JSON store for Chroma/pgvector for larger corpora
 - OCR fallback for scanned PDFs
-- Dockerfile and AWS deployment (App Runner / Lambda)
+- Multi-turn chat with conversation memory
