@@ -2,17 +2,36 @@
 
 ## Active project
 
-**rag-chatbot** — MVP complete (2026-12-15). Next run: either add the roadmap
-items below or start **springboot-angular-tasks**.
+**springboot-angular-tasks** — backend REST API complete (2026-12-16). Next run: Angular frontend.
+
+**rag-chatbot** — ✅ complete (streaming, Docker, deploy guide shipped 2026-12-16). Remaining
+roadmap items (pgvector/Chroma, OCR, multi-turn memory) are optional extras.
 
 ## Next steps
 
-1. rag-chatbot: streaming `/chat` via SSE
-2. rag-chatbot: Dockerfile + deployment notes (AWS App Runner)
-3. rag-chatbot: optional Chroma backend behind the `DocumentStore` interface
-4. Start `springboot-angular-tasks/` (Spring Boot 3 REST API + Angular SPA, AWS deployment)
+1. springboot-angular-tasks: scaffold `frontend/` (Angular, standalone components) with a typed
+   `TaskService` HTTP client, a board view (TODO / IN_PROGRESS / DONE columns) and create/edit form
+   that shows the API's field `errors`; Jest/Karma tests and a CI workflow
+2. springboot-angular-tasks: Flyway migrations + `prod` profile for PostgreSQL
+3. springboot-angular-tasks: Dockerfile for the API and AWS deployment notes
+   (ECS Fargate / Elastic Beanstalk + RDS; SPA on S3 + CloudFront)
+4. After that: start `react-lambda-dashboard/`
 
 ## Run history
+
+### 2026-12-16 — rag-chatbot streaming + Docker; task manager backend
+- Issues: #9 (SSE streaming), #10 (RAG_MIN_SCORE), #11 (Docker + App Runner), #12 (Spring Boot API), #13 (tests/CI/docs)
+- PR #14 (rag-chatbot): `RAGChain.stream()`, `POST /chat/stream` SSE endpoint, configurable relevance
+  floor, Dockerfile + compose, CI image build + `/health` smoke test, DEPLOY.md (ECR + App Runner).
+  73 tests. Image built and run locally (non-root, healthcheck healthy, index persisted to `/data`).
+  CI caught that the `# syntax=` directive pulls from Docker Hub (429 rate limit) — removed it and
+  switched the base image to the ECR Public mirror.
+- PR #15 (springboot-angular-tasks/backend): Spring Boot 3.5 / Java 21 task API — JPA entity with
+  optimistic locking, service with overdue flag and board ordering, `/api/tasks` CRUD + status PATCH,
+  RFC 7807 errors with per-field validation messages, CORS for the SPA, CI on Java 21. 20 tests;
+  smoke-tested the jar with curl. Tests caught that Hibernate criteria queries reject `NULLS LAST`
+  and that string-stored enums sort alphabetically, so board ordering moved into the service.
+- OPEN_SOURCE_IDEAS.md refreshed (old items no longer open)
 
 ### 2026-12-15 — rag-chatbot MVP
 - Issues: #1–#6 (scaffold, ingestion, embeddings/store, chain, API, docs)
