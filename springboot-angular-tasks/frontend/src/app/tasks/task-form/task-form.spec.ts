@@ -127,6 +127,20 @@ describe('TaskForm', () => {
     expect((el.querySelector('button[type="submit"]') as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it('re-fills the form and clears errors when switched to another task', async () => {
+    await render(aTask({ id: 1, title: 'First' }));
+    type('input[formControlName="title"]', '');
+    await fixture.whenStable();
+    expect(fieldError('title')).toBe('Title is required');
+
+    fixture.componentRef.setInput('task', aTask({ id: 2, title: 'Second', priority: 'LOW' }));
+    await fixture.whenStable();
+
+    expect((el.querySelector('input[formControlName="title"]') as HTMLInputElement).value).toBe('Second');
+    expect((el.querySelector('select[formControlName="priority"]') as HTMLSelectElement).value).toBe('LOW');
+    expect(fieldError('title')).toBeUndefined();
+  });
+
   it('emits cancelled', async () => {
     await render();
     let cancelled = 0;

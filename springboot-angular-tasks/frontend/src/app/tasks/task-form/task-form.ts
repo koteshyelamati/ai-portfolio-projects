@@ -1,4 +1,4 @@
-import { Component, OnInit, inject, input, output, signal } from '@angular/core';
+import { Component, effect, inject, input, output, signal, untracked } from '@angular/core';
 import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 import { ApiError } from '../api-error';
 import {
@@ -28,7 +28,7 @@ type Field = 'title' | 'description' | 'status' | 'priority' | 'dueDate';
   templateUrl: './task-form.html',
   styleUrl: './task-form.css',
 })
-export class TaskForm implements OnInit {
+export class TaskForm {
   private readonly store = inject(TaskStore);
 
   /** Task to edit; omit to create a new one. */
@@ -54,17 +54,28 @@ export class TaskForm implements OnInit {
     dueDate: [''],
   });
 
-  ngOnInit(): void {
-    const task = this.task();
-    if (task) {
-      this.form.setValue({
-        title: task.title,
-        description: task.description ?? '',
-        status: task.status,
-        priority: task.priority,
-        dueDate: task.dueDate ?? '',
-      });
-    }
+  constructor() {
+    // Re-fill whenever the input changes: the board reuses this component when
+    // the user clicks Edit on another card while the form is already open.
+    effect(() => {
+      const task = this.task();
+      untracked(() => this.reset(task));
+    });
+  }
+
+  private reset(task: Task | null): void {
+    this.formError.set(null);
+    this.form.reset(
+      task
+        ? {
+            title: task.title,
+            description: task.description ?? '',
+            status: task.status,
+            priority: task.priority,
+            dueDate: task.dueDate ?? '',
+          }
+        : undefined,
+    );
   }
 
   protected get isEdit(): boolean {
