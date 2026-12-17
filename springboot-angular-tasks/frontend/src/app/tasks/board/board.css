@@ -7,6 +7,7 @@
 
 .summary {
   margin: 0;
+  flex: 1;
   color: var(--muted);
 }
 
@@ -83,4 +84,16 @@
   color: var(--muted);
   font-size: 0.875rem;
   margin: 0;
+}
+
+.new-task {
+  background: var(--accent);
+  color: #fff;
+  border: none;
+  border-radius: 4px;
+  padding: 8px 14px;
+}
+
+.new-task:disabled {
+  opacity: 0.6;
 }

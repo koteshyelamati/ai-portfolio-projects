@@ -107,4 +107,43 @@ describe('Board', () => {
     expect(el.querySelector('[role="alert"]')).toBeNull();
     expect(titles('TODO')).toEqual(['Back']);
   });
+
+  const buttonNamed = (name: string) =>
+    [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === name) as HTMLButtonElement;
+
+  function type(selector: string, value: string) {
+    const input = el.querySelector(selector) as HTMLInputElement;
+    input.value = value;
+    input.dispatchEvent(new Event('input'));
+  }
+
+  it('opens the form for a new task and adds the created task to the board', async () => {
+    await respond([]);
+    buttonNamed('New task').click();
+    await fixture.whenStable();
+    expect(el.querySelector('app-task-form h2')?.textContent).toBe('New task');
+    expect(buttonNamed('New task').disabled).toBe(true);
+
+    type('input[formControlName="title"]', 'Fresh');
+    buttonNamed('Create task').click();
+    await settle();
+    http.expectOne({ method: 'POST', url: '/api/tasks' }).flush(aTask({ id: 50, title: 'Fresh' }));
+    await settle();
+
+    expect(el.querySelector('app-task-form')).toBeNull();
+    expect(titles('TODO')).toEqual(['Fresh']);
+  });
+
+  it('edits a task from its card and closes the form on cancel', async () => {
+    await respond([aTask({ id: 8, title: 'Edit me' })]);
+    buttonNamed('Edit').click();
+    await fixture.whenStable();
+
+    expect(el.querySelector('app-task-form h2')?.textContent).toBe('Edit task');
+    expect((el.querySelector('input[formControlName="title"]') as HTMLInputElement).value).toBe('Edit me');
+
+    buttonNamed('Cancel').click();
+    await fixture.whenStable();
+    expect(el.querySelector('app-task-form')).toBeNull();
+  });
 });

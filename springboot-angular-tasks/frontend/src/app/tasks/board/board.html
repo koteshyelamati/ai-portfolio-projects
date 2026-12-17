@@ -5,7 +5,16 @@
       · <span class="overdue-count">{{ store.overdueCount() }} overdue</span>
     }
   </p>
+  <button type="button" class="new-task" (click)="openNew()" [disabled]="editing() !== null">New task</button>
 </div>
+
+@if (editing(); as editing) {
+  <app-task-form
+    [task]="editing === 'new' ? null : editing"
+    (saved)="closeForm()"
+    (cancelled)="closeForm()"
+  />
+}
 
 @if (store.error(); as error) {
   <div class="error-banner" role="alert">
@@ -29,6 +38,7 @@
             <app-task-card
               [task]="task"
               (moved)="store.move(task, $event)"
+              (edit)="openEdit(task)"
               (remove)="confirmRemove(task)"
             />
           } @empty {
