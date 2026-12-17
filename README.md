@@ -7,7 +7,7 @@ with its own README, tests and CI.
 | Project | Stack | Description | Status |
 |---|---|---|---|
 | [rag-chatbot](rag-chatbot/) | Python, FastAPI, LangChain, pypdf, Docker | Chat with your PDFs: upload documents, ask questions, get cited answers (streamed over SSE). Works offline or with OpenAI; Docker image + App Runner deploy guide. | ✅ Complete |
-| [springboot-angular-tasks](springboot-angular-tasks/) | Java 21, Spring Boot 3, JPA, Angular 21, AWS | Task board: REST API with validation, RFC 7807 errors and overdue tracking, plus an Angular SPA (signals, reactive forms) that shows API field errors inline; PostgreSQL + AWS deployment next | 🚧 API + SPA done |
+| [springboot-angular-tasks](springboot-angular-tasks/) | Java 21, Spring Boot 3, JPA, Flyway, PostgreSQL, Angular 21, AWS | Task board: REST API with validation, RFC 7807 errors and overdue tracking, plus an Angular SPA (signals, reactive forms) that shows API field errors inline; Flyway-managed PostgreSQL schema; Docker + AWS deployment next | 🚧 API + SPA done |
 | react-lambda-dashboard | React, AWS Lambda, API Gateway | Serverless metrics dashboard | 🗓 Planned |
 | langgraph-research-agent | Python, LangGraph | Multi-agent research assistant | 🗓 Planned |
 | s3-glue-pipeline | Python, AWS S3, Glue | Batch data pipeline | 🗓 Planned |
