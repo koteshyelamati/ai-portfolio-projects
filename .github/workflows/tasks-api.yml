@@ -22,6 +22,9 @@ jobs:
           cache: maven
           cache-dependency-path: springboot-angular-tasks/backend/pom.xml
       - run: mvn -B -ntp verify
+        env:
+          # Ryuk's image comes from Docker Hub (rate limited); the runner is discarded anyway.
+          TESTCONTAINERS_RYUK_DISABLED: "true"
       - name: Upload test reports
         if: failure()
         uses: actions/upload-artifact@v4

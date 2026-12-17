@@ -5,13 +5,13 @@ AWS. Tasks have a title, description, status (`TODO` → `IN_PROGRESS` → `DONE
 priority and optional due date; the API flags overdue work and orders the board
 so the most urgent tasks come first.
 
-**Status:** 🚧 In progress — backend API and Angular board done (tests + CI); PostgreSQL migrations and AWS deployment next.
+**Status:** 🚧 In progress — backend API, Angular board and PostgreSQL migrations done (tests + CI); Docker image and AWS deployment next.
 
 ![Task board](docs/board.png)
 
 | Part | Stack | Status |
 |---|---|---|
-| [`backend/`](backend/) | Java 21, Spring Boot 3.5, Spring Data JPA, Bean Validation, H2 / PostgreSQL, Actuator | ✅ REST API, 20 tests |
+| [`backend/`](backend/) | Java 21, Spring Boot 3.5, Spring Data JPA, Flyway, Bean Validation, H2 / PostgreSQL, Actuator | ✅ REST API, 24 tests |
 | [`frontend/`](frontend/) | Angular 21 (standalone, zoneless, signals), reactive forms, Vitest | ✅ Board + create/edit form, 42 tests |
 | AWS | Elastic Beanstalk or ECS Fargate + RDS PostgreSQL for the API, S3 + CloudFront for the SPA | 🗓 Planned |
 
@@ -19,7 +19,7 @@ so the most urgent tasks come first.
 
 ```bash
 cd springboot-angular-tasks/backend
-mvn verify                       # compile + 20 tests (H2 in memory, no setup needed)
+mvn verify                       # compile + 24 tests (H2 in memory; the PostgreSQL test needs Docker)
 mvn spring-boot:run              # http://localhost:8080
 ```
 
@@ -113,6 +113,33 @@ All errors are `application/problem+json`:
 | `DATABASE_URL` | `jdbc:h2:mem:tasks` | JDBC URL, e.g. `jdbc:postgresql://host:5432/tasks` |
 | `DATABASE_USERNAME` / `DATABASE_PASSWORD` | `sa` / empty | DB credentials |
 | `CORS_ALLOWED_ORIGINS` | `http://localhost:4200` | Comma-separated SPA origins allowed to call `/api/**` |
+| `SPRING_PROFILES_ACTIVE` | none | `prod` for PostgreSQL (see below) |
+| `DATABASE_POOL_SIZE` | `10` | Hikari pool size (`prod` only) |
+
+### Database and the `prod` profile
+
+The schema is owned by **Flyway** migrations in
+`backend/src/main/resources/db/migration` (`V1__create_tasks.sql`: table, status/priority
+check constraints, indexes for the status and overdue filters). Hibernate runs with
+`ddl-auto: validate`, so if the entity and the migrations drift apart the app refuses to
+start rather than altering the database. Schema changes go in a new `V<n>__*.sql` file.
+
+The `prod` profile is for PostgreSQL (e.g. RDS):
+
+```bash
+SPRING_PROFILES_ACTIVE=prod \
+DATABASE_URL=jdbc:postgresql://localhost:5432/tasks \
+DATABASE_USERNAME=tasks DATABASE_PASSWORD=secret \
+java -jar target/tasks-api-0.1.0.jar
+```
+
+- No H2 fallback: startup fails if any `DATABASE_*` variable is missing
+- `flyway clean` disabled; Flyway won't baseline a non-empty schema it didn't create
+- Graceful shutdown and `X-Forwarded-*` support for running behind a load balancer
+
+`PostgresProdProfileTest` boots this profile against PostgreSQL 16 with Testcontainers
+(image from ECR Public to avoid Docker Hub rate limits) and round-trips a task. It runs in
+CI and is skipped on machines without Docker.
 
 ## Design notes
 
@@ -123,11 +150,12 @@ All errors are `application/problem+json`:
   strings (so SQL would sort them alphabetically) and Hibernate criteria
   queries reject `NULLS LAST`.
 - **Testable time:** a `Clock` bean drives the `overdue` flag, so tests pin "today".
+- **Schema ownership:** Flyway migrations + Hibernate `validate`; `MigrationTest` checks
+  nothing is pending and that the database's own check constraints reject bad statuses.
 - **Concurrency:** `@Version` on `Task` gives optimistic locking; conflicts become `409`.
 
 ## Roadmap
 
-- Flyway migrations and a `prod` profile for PostgreSQL
 - Dockerfile and AWS deployment (API on ECS Fargate/Elastic Beanstalk + RDS; SPA on S3 + CloudFront)
 - Pagination and search (API + board filter)
 - Drag and drop between columns
