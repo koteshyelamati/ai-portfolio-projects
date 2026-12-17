@@ -1,0 +1,57 @@
+<form [formGroup]="form" (ngSubmit)="submit()" novalidate>
+  <h2>{{ isEdit ? 'Edit task' : 'New task' }}</h2>
+
+  @if (formError(); as message) {
+    <p class="form-error" role="alert">{{ message }}</p>
+  }
+
+  <label>
+    Title
+    <input formControlName="title" [attr.maxlength]="titleMax" [attr.aria-invalid]="!!errorFor('title')" />
+  </label>
+  @if (errorFor('title'); as message) {
+    <p class="field-error" data-field="title">{{ message }}</p>
+  }
+
+  <label>
+    Description
+    <textarea formControlName="description" rows="3" [attr.aria-invalid]="!!errorFor('description')"></textarea>
+  </label>
+  <p class="hint">{{ form.controls.description.value.length }} / {{ descriptionMax }}</p>
+  @if (errorFor('description'); as message) {
+    <p class="field-error" data-field="description">{{ message }}</p>
+  }
+
+  <div class="row">
+    <label>
+      Status
+      <select formControlName="status">
+        @for (status of statuses; track status) {
+          <option [value]="status">{{ labels[status] }}</option>
+        }
+      </select>
+    </label>
+    <label>
+      Priority
+      <select formControlName="priority">
+        @for (priority of priorities; track priority) {
+          <option [value]="priority">{{ priority }}</option>
+        }
+      </select>
+    </label>
+    <label>
+      Due date
+      <input type="date" formControlName="dueDate" />
+    </label>
+  </div>
+  @if (errorFor('dueDate'); as message) {
+    <p class="field-error" data-field="dueDate">{{ message }}</p>
+  }
+
+  <div class="buttons">
+    <button type="button" class="secondary" (click)="cancelled.emit()">Cancel</button>
+    <button type="submit" class="primary" [disabled]="saving()">
+      {{ saving() ? 'Saving…' : isEdit ? 'Save changes' : 'Create task' }}
+    </button>
+  </div>
+</form>
