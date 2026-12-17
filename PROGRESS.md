@@ -2,22 +2,39 @@
 
 ## Active project
 
-**springboot-angular-tasks** — backend REST API complete (2026-12-16). Next run: Angular frontend.
+**springboot-angular-tasks** — API, Angular board and Flyway/PostgreSQL done (2026-12-17).
+Next run: Docker image + AWS deployment.
 
 **rag-chatbot** — ✅ complete (streaming, Docker, deploy guide shipped 2026-12-16). Remaining
 roadmap items (pgvector/Chroma, OCR, multi-turn memory) are optional extras.
 
 ## Next steps
 
-1. springboot-angular-tasks: scaffold `frontend/` (Angular, standalone components) with a typed
-   `TaskService` HTTP client, a board view (TODO / IN_PROGRESS / DONE columns) and create/edit form
-   that shows the API's field `errors`; Jest/Karma tests and a CI workflow
-2. springboot-angular-tasks: Flyway migrations + `prod` profile for PostgreSQL
-3. springboot-angular-tasks: Dockerfile for the API and AWS deployment notes
-   (ECS Fargate / Elastic Beanstalk + RDS; SPA on S3 + CloudFront)
-4. After that: start `react-lambda-dashboard/`
+1. springboot-angular-tasks: multi-stage Dockerfile for the API (non-root, healthcheck) and
+   a CI image build + `/actuator/health` smoke test; use ECR Public base images
+2. springboot-angular-tasks: docker-compose (API + PostgreSQL + SPA via nginx) for local runs
+3. springboot-angular-tasks: AWS deployment guide — API on ECS Fargate (or App Runner) + RDS
+   PostgreSQL with `SPRING_PROFILES_ACTIVE=prod`; SPA on S3 + CloudFront with `/api/*` routed
+   to the API; set `CORS_ALLOWED_ORIGINS`
+4. Optional extras: pagination/search, drag and drop between columns
+5. Then start `react-lambda-dashboard/`
 
 ## Run history
+
+### 2026-12-17 — task manager Angular SPA + Flyway/PostgreSQL
+- Issues: #16 (scaffold + TaskService), #17 (board), #18 (form + API errors), #19 (CI + docs), #20 (Flyway + prod profile)
+- PR #21 (frontend): Angular 21 standalone/zoneless app — typed `TaskService`, RFC 7807 →
+  field-error mapping, signal `TaskStore`, board with three columns / overdue badges / move /
+  delete, reactive create/edit form showing API field errors, CI workflow (npm ci, tests, build),
+  README + screenshot. 42 Vitest tests; smoke-tested in Chromium against the real API jar.
+  Found and fixed: the form kept the first task's values when Edit was clicked on another card.
+  npm 10 crashes on @angular/build's optional peer chain → `frontend/.npmrc` legacy-peer-deps.
+- PR #22 (backend): Flyway V1 migration with check constraints and indexes, Hibernate
+  `ddl-auto: validate`, `prod` profile (PostgreSQL only, fail-fast, graceful shutdown,
+  forwarded headers), `MigrationTest` and a Testcontainers PostgreSQL 16 test (runs in CI).
+  24 tests. Verified by hand against a local PostgreSQL 16, which caught that Hikari's
+  `connection-timeout` needs milliseconds, not `10s`.
+- OPEN_SOURCE_IDEAS.md refreshed (previous picks now claimed): Testcontainers Java #11565, #9530; Testcontainers Python #1137
 
 ### 2026-12-16 — rag-chatbot streaming + Docker; task manager backend
 - Issues: #9 (SSE streaming), #10 (RAG_MIN_SCORE), #11 (Docker + App Runner), #12 (Spring Boot API), #13 (tests/CI/docs)
