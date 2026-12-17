@@ -1,0 +1,51 @@
+<div class="toolbar">
+  <p class="summary">
+    {{ store.tasks().length }} tasks
+    @if (store.overdueCount() > 0) {
+      · <span class="overdue-count">{{ store.overdueCount() }} overdue</span>
+    }
+  </p>
+  <button type="button" class="new-task" (click)="openNew()" [disabled]="editing() !== null">New task</button>
+</div>
+
+@if (editing(); as editing) {
+  <app-task-form
+    [task]="editing === 'new' ? null : editing"
+    (saved)="closeForm()"
+    (cancelled)="closeForm()"
+  />
+}
+
+@if (store.error(); as error) {
+  <div class="error-banner" role="alert">
+    <span>{{ error.message }}</span>
+    <button type="button" (click)="store.load()">Reload</button>
+    <button type="button" (click)="store.clearError()" aria-label="Dismiss">✕</button>
+  </div>
+}
+
+@if (store.loading() && store.tasks().length === 0) {
+  <p class="loading">Loading tasks…</p>
+} @else {
+  <div class="board">
+    @for (status of statuses; track status) {
+      <section class="column" [attr.aria-labelledby]="'col-' + status">
+        <h2 [id]="'col-' + status">
+          {{ labels[status] }} <span class="count">{{ store.columns()[status].length }}</span>
+        </h2>
+        <div class="cards" role="list">
+          @for (task of store.columns()[status]; track task.id) {
+            <app-task-card
+              [task]="task"
+              (moved)="store.move(task, $event)"
+              (edit)="openEdit(task)"
+              (remove)="confirmRemove(task)"
+            />
+          } @empty {
+            <p class="empty">No tasks</p>
+          }
+        </div>
+      </section>
+    }
+  </div>
+}

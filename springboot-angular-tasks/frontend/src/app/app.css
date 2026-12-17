@@ -1,0 +1,17 @@
+.app-header {
+  display: flex;
+  align-items: center;
+  padding: 0 24px;
+  height: 56px;
+  background: var(--header-bg);
+  color: #fff;
+}
+
+.app-header h1 {
+  font-size: 1.25rem;
+  margin: 0;
+}
+
+.app-main {
+  padding: 24px;
+}

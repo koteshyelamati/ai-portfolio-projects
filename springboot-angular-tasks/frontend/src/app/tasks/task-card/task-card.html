@@ -1,0 +1,29 @@
+<div class="card-header">
+  <h3 class="title">{{ task().title }}</h3>
+  <span class="badge priority-{{ task().priority.toLowerCase() }}">{{ task().priority }}</span>
+</div>
+
+@if (task().description) {
+  <p class="description">{{ task().description }}</p>
+}
+
+@if (task().dueDate) {
+  <p class="due">
+    Due {{ task().dueDate | date: 'mediumDate' }}
+    @if (task().overdue) {
+      <span class="badge overdue-badge">Overdue</span>
+    }
+  </p>
+}
+
+<div class="actions">
+  @if (previousStatus(); as status) {
+    <button type="button" class="move" (click)="moved.emit(status)" aria-label="Move back">←</button>
+  }
+  @if (nextStatus(); as status) {
+    <button type="button" class="move" (click)="moved.emit(status)" aria-label="Move forward">→</button>
+  }
+  <span class="spacer"></span>
+  <button type="button" class="link" (click)="edit.emit()">Edit</button>
+  <button type="button" class="link danger" (click)="remove.emit()">Delete</button>
+</div>
