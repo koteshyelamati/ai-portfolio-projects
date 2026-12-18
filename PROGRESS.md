@@ -2,24 +2,43 @@
 
 ## Active project
 
-**springboot-angular-tasks** — API, Angular board and Flyway/PostgreSQL done (2026-12-17).
-Next run: Docker image + AWS deployment.
+**springboot-angular-tasks** — ✅ complete (2026-12-18): API, Angular board, Flyway/PostgreSQL,
+Docker images + compose smoke test, CloudFormation stack for ECS Fargate + RDS + S3/CloudFront.
+The stack is linted and tested but not deployed from CI (no AWS credentials in this repo).
 
-**rag-chatbot** — ✅ complete (streaming, Docker, deploy guide shipped 2026-12-16). Remaining
-roadmap items (pgvector/Chroma, OCR, multi-turn memory) are optional extras.
+**rag-chatbot** — ✅ complete (2026-12-16).
+
+**Next project:** `react-lambda-dashboard/` (start next run).
 
 ## Next steps
 
-1. springboot-angular-tasks: multi-stage Dockerfile for the API (non-root, healthcheck) and
-   a CI image build + `/actuator/health` smoke test; use ECR Public base images
-2. springboot-angular-tasks: docker-compose (API + PostgreSQL + SPA via nginx) for local runs
-3. springboot-angular-tasks: AWS deployment guide — API on ECS Fargate (or App Runner) + RDS
-   PostgreSQL with `SPRING_PROFILES_ACTIVE=prod`; SPA on S3 + CloudFront with `/api/*` routed
-   to the API; set `CORS_ALLOWED_ORIGINS`
-4. Optional extras: pagination/search, drag and drop between columns
-5. Then start `react-lambda-dashboard/`
+1. Start `react-lambda-dashboard/`: Python Lambda handlers (metrics API) with pytest + moto,
+   API Gateway HTTP API, React + Vite dashboard (charts, filters), AWS SAM template
+2. Day one: scaffold the Lambda backend (handler, DynamoDB access layer, tests) and the
+   React app (typed API client, KPI cards), CI for both
+3. Optional extras for the task manager: GitHub Actions deploy via OIDC role (ECR push +
+   stack update), custom domain + ACM so CloudFront → ALB is HTTPS, pagination/search,
+   drag and drop
 
 ## Run history
+
+### 2026-12-18 — task manager Docker images and AWS stack
+- Issues: #23 (API image), #24 (SPA nginx image), #25 (compose + smoke test), #26 (CloudFormation), #27 (deploy guide + READMEs)
+- PR #28 (containers): multi-stage API Dockerfile (layered jar, Temurin 21 JRE Alpine, non-root,
+  liveness healthcheck, `MaxRAMPercentage`), SPA image on unprivileged nginx (deep-link fallback,
+  immutable caching for hashed assets only, security headers, `/api/` proxy), docker-compose
+  (PostgreSQL 16 → API prod profile → web, health-gated), `scripts/smoke-test.sh`, `tasks-docker`
+  CI. Verified locally: stack up with `--wait`, smoke test passes, data survives an API restart,
+  board renders through nginx in Chromium. Caught: `$host` dropped the published port from
+  `Location` headers (now `$http_host`); `favicon.ico` was being cached for a year.
+- PR #29 (AWS): `deploy/cloudformation.yml` — RDS with RDS-managed Secrets Manager password,
+  Fargate service behind an ALB that 403s without CloudFront's `X-Origin-Verify` header, circuit
+  breaker rollback, private S3 + OAC, one CloudFront distribution (`/api/*` uncached → ALB);
+  CloudFront Function for deep links (a distribution-wide 404 page would swallow API 404s);
+  23 pytest checks + cfn-lint in the `tasks-deploy` workflow; DEPLOY.md. cfn-lint caught the
+  unquoted `...:password::` secret reference breaking YAML. Smoke test now waits on `/` and
+  `/api/tasks` so it also runs against CloudFront.
+- OPEN_SOURCE_IDEAS.md refreshed: full-stack-fastapi-template #2547, inspect_ai #7044, testcontainers-java #9530
 
 ### 2026-12-17 — task manager Angular SPA + Flyway/PostgreSQL
 - Issues: #16 (scaffold + TaskService), #17 (board), #18 (form + API errors), #19 (CI + docs), #20 (Flyway + prod profile)
