@@ -5,7 +5,9 @@ AWS. Tasks have a title, description, status (`TODO` → `IN_PROGRESS` → `DONE
 priority and optional due date; the API flags overdue work and orders the board
 so the most urgent tasks come first.
 
-**Status:** 🚧 In progress — backend API, Angular board, PostgreSQL migrations and Docker images done (tests + CI); AWS deployment next.
+**Status:** ✅ Complete — API, Angular board, PostgreSQL migrations, Docker images and an
+AWS CloudFormation stack, all tested in CI. The stack is linted and unit-tested but has not
+been deployed from CI (that needs AWS credentials); [DEPLOY.md](DEPLOY.md) has the steps.
 
 ![Task board](docs/board.png)
 
@@ -14,7 +16,7 @@ so the most urgent tasks come first.
 | [`backend/`](backend/) | Java 21, Spring Boot 3.5, Spring Data JPA, Flyway, Bean Validation, H2 / PostgreSQL, Actuator | ✅ REST API, 24 tests |
 | [`frontend/`](frontend/) | Angular 21 (standalone, zoneless, signals), reactive forms, Vitest | ✅ Board + create/edit form, 42 tests |
 | Docker | Multi-stage images for API and SPA, docker-compose with PostgreSQL 16, smoke test | ✅ Built and smoke-tested in CI |
-| AWS | ECS Fargate + RDS PostgreSQL for the API, S3 + CloudFront for the SPA | 🗓 Planned |
+| [`deploy/`](deploy/) | CloudFormation: ECS Fargate + ALB, RDS PostgreSQL 16, S3 + CloudFront, Secrets Manager | ✅ Template, cfn-lint + 23 tests; guide in [DEPLOY.md](DEPLOY.md) |
 
 ## Run everything with Docker
 
@@ -38,6 +40,13 @@ Base images are pulled from the ECR Public mirror of the official images
 takes a build arg (`MAVEN_IMAGE`, `JRE_IMAGE`, `NODE_IMAGE`, `NGINX_IMAGE`) to override them.
 Because the browser only talks to nginx, the API needs no CORS entry in this setup.
 The `tasks-docker` CI workflow builds both images and runs the smoke test on every change.
+
+## Deploy to AWS
+
+One CloudFormation stack puts the API on ECS Fargate behind an ALB, the database on RDS
+PostgreSQL (password managed by Secrets Manager) and the SPA in a private S3 bucket, all
+behind a single CloudFront distribution that routes `/api/*` to the ALB. See
+**[DEPLOY.md](DEPLOY.md)** for the architecture, commands, rollouts, cost notes and teardown.
 
 ## Backend quick start
 
@@ -180,6 +189,7 @@ CI and is skipped on machines without Docker.
 
 ## Roadmap
 
-- AWS deployment (API on ECS Fargate + RDS; SPA on S3 + CloudFront)
+- Deploy pipeline: build/push to ECR and update the stack from GitHub Actions (OIDC role)
+- Custom domain with ACM so CloudFront → ALB uses HTTPS
 - Pagination and search (API + board filter)
 - Drag and drop between columns

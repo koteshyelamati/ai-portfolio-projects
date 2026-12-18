@@ -2,6 +2,8 @@
 # End-to-end check of a running stack through the nginx proxy:
 #   SPA + deep-link fallback, then create -> move -> list -> delete a task via /api.
 # Usage: scripts/smoke-test.sh [base-url]   (default http://localhost:8081)
+# Works against docker compose (nginx) and the AWS stack (CloudFront), so it only relies
+# on what both serve: the SPA at / and the API under /api.
 set -euo pipefail
 
 BASE="${1:-http://localhost:8081}"
@@ -10,9 +12,9 @@ TIMEOUT="${SMOKE_TIMEOUT:-120}"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "ok   $*"; }
 
-# Wait until nginx answers and the API behind it is ready.
+# Wait until the SPA is served and the API behind the proxy is ready.
 deadline=$((SECONDS + TIMEOUT))
-until curl -fsS "$BASE/healthz" >/dev/null 2>&1 \
+until curl -fsS "$BASE/" >/dev/null 2>&1 \
       && curl -fsS "$BASE/api/tasks" >/dev/null 2>&1; do
   (( SECONDS < deadline )) || fail "stack at $BASE not ready after ${TIMEOUT}s"
   sleep 2
