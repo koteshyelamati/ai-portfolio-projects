@@ -1,0 +1,37 @@
+name: tasks-docker
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "springboot-angular-tasks/**"
+      - "!springboot-angular-tasks/**.md"
+      - ".github/workflows/tasks-docker.yml"
+  pull_request:
+    paths:
+      - "springboot-angular-tasks/**"
+      - "!springboot-angular-tasks/**.md"
+      - ".github/workflows/tasks-docker.yml"
+
+jobs:
+  compose-smoke-test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: springboot-angular-tasks
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build images
+        run: docker compose build
+      - name: Start stack
+        run: docker compose up -d --wait --wait-timeout 180
+      - name: Smoke test through nginx
+        run: ./scripts/smoke-test.sh http://localhost:8081
+      - name: Image sizes
+        run: docker image ls 'tasks-*'
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs --no-color
+      - name: Stop stack
+        if: always()
+        run: docker compose down -v

@@ -5,7 +5,7 @@ AWS. Tasks have a title, description, status (`TODO` → `IN_PROGRESS` → `DONE
 priority and optional due date; the API flags overdue work and orders the board
 so the most urgent tasks come first.
 
-**Status:** 🚧 In progress — backend API, Angular board and PostgreSQL migrations done (tests + CI); Docker image and AWS deployment next.
+**Status:** 🚧 In progress — backend API, Angular board, PostgreSQL migrations and Docker images done (tests + CI); AWS deployment next.
 
 ![Task board](docs/board.png)
 
@@ -13,7 +13,31 @@ so the most urgent tasks come first.
 |---|---|---|
 | [`backend/`](backend/) | Java 21, Spring Boot 3.5, Spring Data JPA, Flyway, Bean Validation, H2 / PostgreSQL, Actuator | ✅ REST API, 24 tests |
 | [`frontend/`](frontend/) | Angular 21 (standalone, zoneless, signals), reactive forms, Vitest | ✅ Board + create/edit form, 42 tests |
-| AWS | Elastic Beanstalk or ECS Fargate + RDS PostgreSQL for the API, S3 + CloudFront for the SPA | 🗓 Planned |
+| Docker | Multi-stage images for API and SPA, docker-compose with PostgreSQL 16, smoke test | ✅ Built and smoke-tested in CI |
+| AWS | ECS Fargate + RDS PostgreSQL for the API, S3 + CloudFront for the SPA | 🗓 Planned |
+
+## Run everything with Docker
+
+Needs Docker with Compose v2. Builds both images and starts PostgreSQL 16, the API on
+the `prod` profile and the SPA behind nginx:
+
+```bash
+cd springboot-angular-tasks
+docker compose up --build -d --wait   # http://localhost:8081
+./scripts/smoke-test.sh               # create/move/list/delete a task through nginx
+docker compose down -v                # stop and drop the database volume
+```
+
+| Image | Base | Notes |
+|---|---|---|
+| `backend/Dockerfile` → `tasks-api` (~130 MB compressed) | Temurin 21 JRE, Alpine | Maven build stage; Spring Boot layered jar so dependency layers are cached; runs as uid 10001; healthcheck on `/actuator/health/liveness`; heap sized from the container limit (`MaxRAMPercentage=75`) |
+| `frontend/Dockerfile` → `tasks-web` (~21 MB compressed) | nginx-unprivileged, Alpine | `ng build` stage; deep links fall back to `index.html`; content-hashed assets cached for a year, `index.html` never; `/api/` proxied to `API_UPSTREAM` (default `http://api:8080`); `/healthz` |
+
+Base images are pulled from the ECR Public mirror of the official images
+(`public.ecr.aws/docker/library/...`) to avoid Docker Hub rate limits; each Dockerfile
+takes a build arg (`MAVEN_IMAGE`, `JRE_IMAGE`, `NODE_IMAGE`, `NGINX_IMAGE`) to override them.
+Because the browser only talks to nginx, the API needs no CORS entry in this setup.
+The `tasks-docker` CI workflow builds both images and runs the smoke test on every change.
 
 ## Backend quick start
 
@@ -156,6 +180,6 @@ CI and is skipped on machines without Docker.
 
 ## Roadmap
 
-- Dockerfile and AWS deployment (API on ECS Fargate/Elastic Beanstalk + RDS; SPA on S3 + CloudFront)
+- AWS deployment (API on ECS Fargate + RDS; SPA on S3 + CloudFront)
 - Pagination and search (API + board filter)
 - Drag and drop between columns

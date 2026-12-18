@@ -1,0 +1,48 @@
+# Full stack on one machine: PostgreSQL 16 + API (prod profile) + Angular SPA behind nginx.
+#   docker compose up --build -d      ->  http://localhost:8081
+#   ./scripts/smoke-test.sh           ->  end-to-end check through the nginx proxy
+# Local-only credentials; on AWS the password comes from Secrets Manager (see DEPLOY.md).
+name: tasks
+
+services:
+  db:
+    image: public.ecr.aws/docker/library/postgres:16-alpine
+    environment:
+      POSTGRES_DB: tasks
+      POSTGRES_USER: tasks
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tasks-local}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tasks -d tasks"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build: ./backend
+    image: tasks-api:local
+    environment:
+      SPRING_PROFILES_ACTIVE: prod
+      DATABASE_URL: jdbc:postgresql://db:5432/tasks
+      DATABASE_USERNAME: tasks
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:-tasks-local}
+    depends_on:
+      db:
+        condition: service_healthy
+    # Not published: the SPA reaches it through nginx. Uncomment to call it directly.
+    # ports: ["8080:8080"]
+
+  web:
+    build: ./frontend
+    image: tasks-web:local
+    environment:
+      API_UPSTREAM: http://api:8080
+    ports:
+      - "${WEB_PORT:-8081}:8080"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  db-data:
