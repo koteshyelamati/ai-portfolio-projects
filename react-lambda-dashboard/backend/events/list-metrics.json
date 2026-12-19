@@ -1,0 +1,7 @@
+{
+  "version": "2.0",
+  "routeKey": "GET /metrics",
+  "rawPath": "/metrics",
+  "requestContext": {"http": {"method": "GET", "path": "/metrics"}},
+  "isBase64Encoded": false
+}
