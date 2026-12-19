@@ -2,25 +2,40 @@
 
 ## Active project
 
-**springboot-angular-tasks** — ✅ complete (2026-12-18): API, Angular board, Flyway/PostgreSQL,
-Docker images + compose smoke test, CloudFormation stack for ECS Fargate + RDS + S3/CloudFront.
-The stack is linted and tested but not deployed from CI (no AWS credentials in this repo).
+**react-lambda-dashboard** — 🚧 in progress (started 2026-12-19). Metrics API (Python Lambda +
+HTTP API + DynamoDB, SAM template) and React dashboard are merged with CI; not yet deployed
+from CI (no AWS credentials in this repo).
 
+**springboot-angular-tasks** — ✅ complete (2026-12-18).
 **rag-chatbot** — ✅ complete (2026-12-16).
-
-**Next project:** `react-lambda-dashboard/` (start next run).
 
 ## Next steps
 
-1. Start `react-lambda-dashboard/`: Python Lambda handlers (metrics API) with pytest + moto,
-   API Gateway HTTP API, React + Vite dashboard (charts, filters), AWS SAM template
-2. Day one: scaffold the Lambda backend (handler, DynamoDB access layer, tests) and the
-   React app (typed API client, KPI cards), CI for both
-3. Optional extras for the task manager: GitHub Actions deploy via OIDC role (ECR push +
-   stack update), custom domain + ACM so CloudFront → ALB is HTTPS, pagination/search,
-   drag and drop
+1. Dimension filters: `?dimension=region:eu-west-1` on summary/series (filter in the query,
+   keep the key design), plus a region picker in the dashboard
+2. Deploy: GitHub Actions workflow with an OIDC role → `sam build && sam deploy`, SPA to
+   S3 + CloudFront, `AllowedOrigin` wired to the distribution; document the producer IAM policy
+3. Small Python producer (`metrics_client`) that signs `POST /events` with SigV4 (botocore),
+   batches and retries; auto-refresh toggle in the dashboard; nicer y-axis ticks
+4. Then mark the project complete and start `langgraph-research-agent/`
 
 ## Run history
+
+### 2026-12-19 — react-lambda-dashboard: metrics API + React dashboard
+- Issues: #30 (model + DynamoDB repository), #31 (Lambda handlers), #32 (SAM template), #33 (React app), #34 (CI + READMEs)
+- PR #35 (backend): validated `MetricEvent`, gap-filling minute/hour/day aggregation (≤ 2000 points),
+  single-table DynamoDB repository (`METRIC#<name>` / `<ts>#<id>`, paginated range `Query`, metric
+  registry, TTL), `ingest` / `query` handlers for HTTP API v2 (all-or-nothing batches, field errors,
+  hidden 500s), SAM template (IAM-auth ingest, read-only query role, CORS to the dashboard origin,
+  PITR, log retention, throttling), sample events, `python -m devserver --seed` (real handlers on
+  moto), CI with pytest 3.12/3.13 + cfn-lint. 84 tests. A dev-server test left moto running and
+  broke 35 other tests → the mock is now returned so callers stop it.
+- PR #36 (frontend): React 19 + TS + Vite — typed client with `ApiError`, range presets limited to
+  valid buckets, KPI cards, SVG bar chart with data-table fallback, URL-synced selection, abortable
+  `useMetricData`, loading/error/retry/empty states, dark mode, CI (lint, typecheck, test, build).
+  30 tests. Browser smoke test against the dev server caught the previous metric's data showing
+  under a newly selected metric while it loaded — fixed and covered by a test.
+- OPEN_SOURCE_IDEAS.md refreshed: ukaea/fds #379, open-wearables #2176 (full-stack-fastapi-template #2547 still open)
 
 ### 2026-12-18 — task manager Docker images and AWS stack
 - Issues: #23 (API image), #24 (SPA nginx image), #25 (compose + smoke test), #26 (CloudFormation), #27 (deploy guide + READMEs)
