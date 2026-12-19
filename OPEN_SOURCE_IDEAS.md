@@ -6,16 +6,18 @@ project's CONTRIBUTING guide, before starting.
 
 | Project | Issue | Stack | Why it's a good fit |
 |---|---|---|---|
-| fastapi/full-stack-fastapi-template | [#2547 Update Traefik to 3.8 and pin the Adminer image](https://github.com/fastapi/full-stack-fastapi-template/issues/2547) | Docker Compose, Traefik, FastAPI | Opened 2026-12-06, no comments or assignee. Same work as this repo's compose stack (pinned base images, health-gated services): bump Traefik off the end-of-life 3.7 line in both compose files and pin Adminer to a reviewed tag instead of `latest`, then check `docker compose up` still routes |
-| UKGovernmentBEIS/inspect_ai | [#7044 inspect view returns 500 for a non-integer header-only or last_eval_time](https://github.com/UKGovernmentBEIS/inspect_ai/issues/7044) | Python, FastAPI-style server, LLM evals | Opened 2026-12-06, unclaimed. Input validation that should return 400 instead of 500 — the same RFC 7807-style error handling done in the task API; write failing tests for `abc` / `1.5` / empty values first, then parse in the routes. Labelled `deferred`, so ask before starting |
-| testcontainers/testcontainers-java | [#9530 setCommand should allow space escaping](https://github.com/testcontainers/testcontainers-java/issues/9530) | Java, Testcontainers | Still unclaimed. A maintainer will accept it only if it is non-breaking, so propose the escaping rule in a comment before coding; cover it with parameterised tests |
+| fastapi/full-stack-fastapi-template | [#2547 Update Traefik to 3.8 and pin the Adminer image](https://github.com/fastapi/full-stack-fastapi-template/issues/2547) | Docker Compose, Traefik, FastAPI | Opened 2026-12-06, still no comments or assignee on 2026-12-19. Same work as this repo's compose stacks (pinned images, health-gated services): bump Traefik off 3.7 in both compose files, pin Adminer to a reviewed tag, check `docker compose up` still routes |
+| ukaea/fds | [#379 Migrations fail when the DB password needs escaping](https://github.com/ukaea/fds/issues/379) | Python, FastAPI, Alembic, PostgreSQL | Opened ~2026-12-08, no comments. The same class of bug hit in the task manager (a secret with special characters breaking a config string): URL-encode the password when building the SQLAlchemy URL (or use `URL.create`), with a test using a password containing `@`, `:` and `%` |
+| the-momentum/open-wearables | [#2176 Set `concurrency` in the I/O Celery worker](https://github.com/the-momentum/open-wearables/issues/2176) | Python, FastAPI, Celery, Docker | Opened ~2026-12-08, no comments. Small config change with an operational angle (like the Lambda/ECS sizing work here): make worker concurrency configurable via env, document a default for I/O-bound tasks, cover the settings parsing with a test |
 
-_Last reviewed: 2026-12-18 via goodfirstissue.org listings and the issue pages (open, no claim shown)._
+_Last reviewed: 2026-12-19 via the goodfirstissue.org FastAPI "good first issue" listing (open, no claim shown). Confirm on GitHub before starting._
 
 ## Previously listed
 
 | Issue | Note |
 |---|---|
+| UKGovernmentBEIS/inspect_ai #7044 | Still unclaimed on 2026-12-19 but labelled `deferred`; kept as a backup |
+| testcontainers/testcontainers-java #9530 | Maintainer wants a non-breaking proposal first; kept as a backup (not re-checked 2026-12-19) |
 | testcontainers/testcontainers-java #11565 | Three contributors have asked to take it, 2026-12-18 |
 | testcontainers/testcontainers-python #1137 | The reporter already proposed a fix in PR #1136, 2026-12-18 |
 | awspring/spring-cloud-aws #1605 | A contributor offered a PR and the maintainer accepted, 2026-12-17 |
