@@ -47,6 +47,29 @@ describe("App", () => {
     expect(window.location.search).toBe("?metric=orders&range=1h&bucket=minute&stat=sum");
   });
 
+  it("never shows the previous metric's data under the new metric's name", async () => {
+    const user = userEvent.setup();
+    const base = fakeApi();
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const api = fakeApi({
+      summary: vi.fn(async (name, range, signal) => {
+        if (name === "orders") await gate;
+        return base.summary(name, range, signal);
+      }),
+    });
+    render(<App api={api} now={now} />);
+    await waitFor(() => expect(screen.getByTestId("kpi-sum")).toHaveTextContent("8,000"));
+
+    await user.selectOptions(screen.getByLabelText("Metric"), "orders");
+    expect(screen.getByTestId("kpi-sum")).toHaveTextContent("—");
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(screen.getByText("Loading chart…")).toBeInTheDocument();
+
+    release();
+    await waitFor(() => expect(screen.getByTestId("kpi-sum")).toHaveTextContent("12"));
+  });
+
   it("resets an invalid bucket when the range grows", async () => {
     const user = userEvent.setup();
     window.history.replaceState(null, "", "/?metric=orders&range=1h&bucket=minute");

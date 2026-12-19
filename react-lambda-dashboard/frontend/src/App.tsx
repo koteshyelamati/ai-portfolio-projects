@@ -46,6 +46,10 @@ export function App({ api, now = () => new Date() }: Props) {
   }, [list.status, selection]);
 
   const data = useMetricData(api, selection.metric, selection.range, selection.bucket, refreshToken, now);
+  // While another metric loads, hide the previous metric's numbers rather than label them with the new name.
+  // Stale data for the same metric (range change, refresh) stays visible, dimmed by aria-busy.
+  const summary = data.summary?.name === selection.metric ? data.summary : null;
+  const series = data.series?.name === selection.metric ? data.series : null;
   const onChange = useCallback((change: Partial<Selection>) => setRequested((cur) => updateSelection(cur, change)), []);
   const retryList = () => {
     setList({ status: "loading" });
@@ -89,15 +93,15 @@ export function App({ api, now = () => new Date() }: Props) {
               <p>Could not load {selection.metric}: {data.error.message}</p>
             </div>
           )}
-          <KpiCards stats={data.summary} loading={data.loading} />
+          <KpiCards stats={summary} loading={data.loading} />
           <section className="panel" aria-busy={data.loading}>
             <h2>
               {selection.stat} of <code>{selection.metric}</code> per {selection.bucket}
             </h2>
-            {data.series ? (
+            {series ? (
               <SeriesChart
-                points={data.series.points}
-                bucket={data.series.bucket}
+                points={series.points}
+                bucket={series.bucket}
                 stat={selection.stat}
                 metric={selection.metric}
               />
