@@ -1,0 +1,157 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >-
+  react-lambda-dashboard metrics API: API Gateway HTTP API, two Python Lambda
+  functions (ingest / query) and a single DynamoDB table.
+
+Parameters:
+  StageName:
+    Type: String
+    Default: prod
+    AllowedPattern: "^[a-z][a-z0-9-]{0,19}$"
+  AllowedOrigin:
+    Type: String
+    Default: "http://localhost:5173"
+    Description: Origin of the React dashboard allowed by CORS (e.g. https://dashboard.example.com).
+  RetentionDays:
+    Type: Number
+    Default: 90
+    MinValue: 1
+    MaxValue: 3650
+    Description: Events expire via DynamoDB TTL after this many days.
+  LogRetentionDays:
+    Type: Number
+    Default: 14
+    AllowedValues: [1, 3, 5, 7, 14, 30, 60, 90, 180, 365]
+
+Globals:
+  Function:
+    Runtime: python3.13
+    Architectures: [arm64]
+    CodeUri: src/
+    MemorySize: 256
+    Timeout: 10
+    Tracing: Active
+    LoggingConfig:
+      LogFormat: JSON
+    Environment:
+      Variables:
+        TABLE_NAME: !Ref MetricsTable
+        RETENTION_DAYS: !Ref RetentionDays
+
+Resources:
+  MetricsTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: !Ref StageName
+      CorsConfiguration:
+        AllowOrigins:
+          - !Ref AllowedOrigin
+        AllowMethods: [GET, OPTIONS]
+        AllowHeaders: [content-type]
+        MaxAge: 600
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 100
+        ThrottlingRateLimit: 50
+      AccessLogSettings:
+        DestinationArn: !GetAtt ApiAccessLogs.Arn
+        Format: >-
+          {"requestId":"$context.requestId","routeKey":"$context.routeKey","status":"$context.status",
+          "latency":"$context.responseLatency","integrationError":"$context.integrationErrorMessage"}
+
+  # Producers sign POST /events with SigV4; the dashboard only reads.
+  IngestFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: metrics_api.handlers.ingest
+      Description: POST /events - validate and store metric events
+      Policies:
+        - DynamoDBWritePolicy:
+            TableName: !Ref MetricsTable
+      Events:
+        PostEvents:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Method: POST
+            Path: /events
+            Auth:
+              Authorizer: AWS_IAM
+
+  QueryFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: metrics_api.handlers.query
+      Description: GET /metrics, /metrics/{name}/summary, /metrics/{name}/series
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref MetricsTable
+      Events:
+        ListMetrics:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Method: GET
+            Path: /metrics
+        Summary:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Method: GET
+            Path: /metrics/{name}/summary
+        Series:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Method: GET
+            Path: /metrics/{name}/series
+
+  ApiAccessLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: !Ref LogRetentionDays
+
+  IngestLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${IngestFunction}
+      RetentionInDays: !Ref LogRetentionDays
+
+  QueryLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${QueryFunction}
+      RetentionInDays: !Ref LogRetentionDays
+
+Outputs:
+  ApiUrl:
+    Description: Base URL for the dashboard's VITE_API_URL
+    Value: !Sub https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/${StageName}
+  TableName:
+    Value: !Ref MetricsTable
+  IngestFunctionArn:
+    Value: !GetAtt IngestFunction.Arn
