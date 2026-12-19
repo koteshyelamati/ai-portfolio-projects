@@ -1,0 +1,123 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { App } from "./App";
+import { apiError, fakeApi } from "./test/fakeApi";
+
+const NOW = new Date("2026-12-19T12:00:00Z");
+const now = () => NOW;
+
+beforeEach(() => window.history.replaceState(null, "", "/"));
+
+describe("App", () => {
+  it("loads the first metric and shows KPIs and the chart", async () => {
+    const api = fakeApi();
+    render(<App api={api} now={now} />);
+
+    await waitFor(() => expect(screen.getByTestId("kpi-sum")).toHaveTextContent("8,000"));
+    expect(screen.getByTestId("kpi-avg")).toHaveTextContent("200");
+    expect(screen.getByRole("img", { name: "sum of checkout_latency_ms per hour" })).toBeInTheDocument();
+    expect(api.summary).toHaveBeenCalledWith(
+      "checkout_latency_ms",
+      { from: new Date("2026-12-18T12:00:00Z"), to: NOW },
+      expect.any(AbortSignal),
+    );
+    expect(screen.getByText("Last event 10 min ago")).toBeInTheDocument();
+  });
+
+  it("switches metric, range and bucket and keeps the URL in sync", async () => {
+    const user = userEvent.setup();
+    const api = fakeApi();
+    render(<App api={api} now={now} />);
+    await screen.findByRole("img");
+
+    await user.selectOptions(screen.getByLabelText("Metric"), "orders");
+    await waitFor(() => expect(screen.getByTestId("kpi-sum")).toHaveTextContent("12"));
+
+    await user.selectOptions(screen.getByLabelText("Range"), "1h");
+    await user.click(screen.getByLabelText("minute"));
+    await waitFor(() =>
+      expect(api.series).toHaveBeenLastCalledWith(
+        "orders",
+        { from: new Date("2026-12-19T11:00:00Z"), to: NOW },
+        "minute",
+        expect.any(AbortSignal),
+      ),
+    );
+    expect(window.location.search).toBe("?metric=orders&range=1h&bucket=minute&stat=sum");
+  });
+
+  it("resets an invalid bucket when the range grows", async () => {
+    const user = userEvent.setup();
+    window.history.replaceState(null, "", "/?metric=orders&range=1h&bucket=minute");
+    render(<App api={fakeApi()} now={now} />);
+    await screen.findByRole("img");
+
+    await user.selectOptions(screen.getByLabelText("Range"), "30d");
+    const buckets = within(screen.getByRole("group", { name: "Bucket" }));
+    expect(buckets.queryByLabelText("minute")).toBeNull();
+    expect(buckets.getByLabelText("day")).toBeChecked();
+  });
+
+  it("restores the view from the URL and ignores unknown metrics", async () => {
+    window.history.replaceState(null, "", "/?metric=orders&range=7d&bucket=day&stat=max");
+    const api = fakeApi();
+    const { unmount } = render(<App api={api} now={now} />);
+    await screen.findByRole("img", { name: "max of orders per day" });
+    unmount();
+
+    window.history.replaceState(null, "", "/?metric=deleted_metric");
+    render(<App api={api} now={now} />);
+    await screen.findByRole("img", { name: "sum of checkout_latency_ms per hour" });
+  });
+
+  it("refetches on refresh", async () => {
+    const user = userEvent.setup();
+    const api = fakeApi();
+    render(<App api={api} now={now} />);
+    await screen.findByRole("img");
+    const calls = api.summary.mock.calls.length;
+
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(api.summary.mock.calls.length).toBe(calls + 1));
+  });
+
+  it("clears the previous metric's numbers when the next one fails", async () => {
+    const user = userEvent.setup();
+    const base = fakeApi();
+    const api = fakeApi({
+      summary: vi.fn((name, range, signal) =>
+        name === "orders" ? Promise.reject(apiError(502, "upstream timeout")) : base.summary(name, range, signal),
+      ),
+    });
+    render(<App api={api} now={now} />);
+    await waitFor(() => expect(screen.getByTestId("kpi-sum")).toHaveTextContent("8,000"));
+
+    await user.selectOptions(screen.getByLabelText("Metric"), "orders");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not load orders: upstream timeout");
+    expect(screen.getByTestId("kpi-sum")).toHaveTextContent("—");
+    expect(screen.queryByRole("img")).toBeNull();
+  });
+
+  it("shows API errors for the selected metric", async () => {
+    const api = fakeApi({
+      series: vi.fn().mockRejectedValue(apiError(400, "invalid bucket", { bucket: "use a larger bucket" })),
+    });
+    render(<App api={api} now={now} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not load checkout_latency_ms: invalid bucket — bucket: use a larger bucket",
+    );
+    expect(screen.queryByText("Loading chart…")).toBeNull();
+  });
+
+  it("offers a retry when the metric list fails", async () => {
+    const user = userEvent.setup();
+    const listMetrics = vi.fn().mockRejectedValueOnce(new Error("Failed to fetch")).mockResolvedValue([]);
+    render(<App api={fakeApi({ listMetrics })} now={now} />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not load metrics: Failed to fetch");
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText(/No metrics yet/)).toBeInTheDocument();
+    expect(listMetrics).toHaveBeenCalledTimes(2);
+  });
+});
