@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
@@ -198,5 +198,28 @@ describe("App", () => {
       expect(screen.queryByLabelText("region")).toBeNull();
       expect(screen.queryByRole("alert")).toBeNull();
     });
+  });
+
+  it("auto-refreshes every 30 seconds when live, and stops when switched off", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      window.history.replaceState(null, "", "/?metric=orders&live=1");
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const api = fakeApi();
+      render(<App api={api} now={now} />);
+      await screen.findByRole("img");
+      expect(screen.getByLabelText("Auto-refresh (30s)")).toBeChecked();
+      const calls = api.series.mock.calls.length;
+
+      await act(() => vi.advanceTimersByTimeAsync(30_000));
+      await waitFor(() => expect(api.series.mock.calls.length).toBe(calls + 1));
+
+      await user.click(screen.getByLabelText("Auto-refresh (30s)"));
+      expect(window.location.search).not.toContain("live");
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(api.series.mock.calls.length).toBe(calls + 1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

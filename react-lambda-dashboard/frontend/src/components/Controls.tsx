@@ -10,6 +10,8 @@ export interface Selection {
   stat: ChartStat;
   /** Dimension filter, e.g. `{region: "eu-west-1"}`; empty for all events. */
   dims: DimensionFilter;
+  /** Auto-refresh every 30 s (`?live=1`), e.g. for a wall display. */
+  live: boolean;
 }
 
 interface Props {
@@ -105,6 +107,10 @@ export function Controls({ metrics, selection, onChange, onRefresh, now, dimensi
       <button type="button" onClick={onRefresh}>
         Refresh
       </button>
+      <label className="radio">
+        <input type="checkbox" checked={selection.live} onChange={(e) => onChange({ live: e.target.checked })} />
+        Auto-refresh (30s)
+      </label>
       {current && <p className="last-seen">Last event {formatRelative(current.last_seen, now)}</p>}
     </form>
   );

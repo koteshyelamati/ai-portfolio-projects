@@ -34,6 +34,7 @@ export function selectionFromSearch(search: string): Selection {
     bucket: bucketForPreset(preset, bucket),
     stat: (STATS.has(stat) ? stat : "sum") as Selection["stat"],
     dims: dimsFromParams(params),
+    live: params.get("live") === "1",
   };
 }
 
@@ -44,6 +45,7 @@ export function selectionToSearch(selection: Selection): string {
   params.set("bucket", selection.bucket);
   params.set("stat", selection.stat);
   for (const key of Object.keys(selection.dims).sort()) params.append("dim", `${key}:${selection.dims[key]}`);
+  if (selection.live) params.set("live", "1");
   return `?${params.toString()}`;
 }
 

@@ -3,7 +3,7 @@ import { dimsFromParams, selectionFromSearch, selectionToSearch, updateSelection
 
 describe("selection", () => {
   it("defaults to 24h, hourly, sum", () => {
-    expect(selectionFromSearch("")).toEqual({ metric: "", range: "24h", bucket: "hour", stat: "sum", dims: {} });
+    expect(selectionFromSearch("")).toEqual({ metric: "", range: "24h", bucket: "hour", stat: "sum", dims: {}, live: false });
   });
 
   it("sanitises unknown or invalid values from the URL", () => {
@@ -13,6 +13,7 @@ describe("selection", () => {
       bucket: "hour",
       stat: "sum",
       dims: {},
+      live: false,
     });
     expect(selectionFromSearch("?range=forever&bucket=week").range).toBe("24h");
   });
@@ -24,27 +25,37 @@ describe("selection", () => {
       bucket: "day" as const,
       stat: "max" as const,
       dims: { region: "eu-west-1", tier: "pro" },
+      live: true,
     };
     expect(selectionFromSearch(selectionToSearch(selection))).toEqual(selection);
   });
 
   it("re-validates the bucket when the range changes", () => {
-    const current = { metric: "orders", range: "1h", bucket: "minute" as const, stat: "sum" as const, dims: {} };
+    const current = { metric: "orders", range: "1h", bucket: "minute" as const, stat: "sum" as const, dims: {}, live: false };
     expect(updateSelection(current, { range: "30d" }).bucket).toBe("day");
     expect(updateSelection(current, { metric: "x" }).bucket).toBe("minute");
   });
 
   it("writes the dimension filter as sorted, repeated dim parameters", () => {
-    const search = selectionToSearch({ metric: "orders", range: "24h", bucket: "hour", stat: "sum", dims: { tier: "pro", region: "eu-west-1" } });
+    const search = selectionToSearch({ metric: "orders", range: "24h", bucket: "hour", stat: "sum", dims: { tier: "pro", region: "eu-west-1" }, live: false });
     expect(new URLSearchParams(search).getAll("dim")).toEqual(["region:eu-west-1", "tier:pro"]);
   });
 
   it("clears the filter when the metric changes, keeps it otherwise", () => {
-    const current = { metric: "orders", range: "24h", bucket: "hour" as const, stat: "sum" as const, dims: { region: "eu-west-1" } };
+    const current = { metric: "orders", range: "24h", bucket: "hour" as const, stat: "sum" as const, dims: { region: "eu-west-1" }, live: false };
     expect(updateSelection(current, { metric: "latency" }).dims).toEqual({});
     expect(updateSelection(current, { range: "7d" }).dims).toEqual({ region: "eu-west-1" });
     expect(updateSelection(current, { metric: "orders" }).dims).toEqual({ region: "eu-west-1" });
     expect(updateSelection(current, { metric: "latency", dims: { az: "a" } }).dims).toEqual({ az: "a" });
+  });
+});
+
+describe("live", () => {
+  it("is only written to the URL when on", () => {
+    const base = { metric: "orders", range: "24h", bucket: "hour" as const, stat: "sum" as const, dims: {} };
+    expect(selectionToSearch({ ...base, live: false })).not.toContain("live");
+    expect(selectionToSearch({ ...base, live: true })).toContain("live=1");
+    expect(selectionFromSearch("?live=yes").live).toBe(false);
   });
 });
 
