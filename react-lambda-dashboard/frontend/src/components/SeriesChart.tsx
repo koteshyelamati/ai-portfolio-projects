@@ -1,5 +1,6 @@
 import type { Bucket, SeriesPoint, Stats } from "../api/types";
 import { formatBucketLabel, formatValue } from "../lib/format";
+import { niceScale } from "../lib/ticks";
 
 export type ChartStat = keyof Stats;
 
@@ -15,9 +16,9 @@ export interface ChartGeometry {
 
 /** Pure layout so the scaling is unit-tested without rendering. */
 export function layoutChart(points: SeriesPoint[], stat: ChartStat): ChartGeometry {
-  const values = points.map((p) => p[stat]);
-  const max = Math.max(0, ...values.filter((v): v is number => v !== null));
-  const min = Math.min(0, ...values.filter((v): v is number => v !== null));
+  const values = points.map((p) => p[stat]).filter((v): v is number => v !== null);
+  const scale = niceScale(Math.min(0, ...values), Math.max(0, ...values));
+  const { min, max } = scale;
   const span = max - min || 1;
   const plotW = WIDTH - PAD.left - PAD.right;
   const plotH = HEIGHT - PAD.top - PAD.bottom;
@@ -31,7 +32,7 @@ export function layoutChart(points: SeriesPoint[], stat: ChartStat): ChartGeomet
     const height = value === null ? 0 : Math.abs(yOf(value) - yOf(0));
     return { x: PAD.left + i * slot + (slot - barW) / 2, y: top, width: barW, height, point, value };
   });
-  const ticks = [0, 0.25, 0.5, 0.75, 1].map((f) => ({ value: min + f * span, y: yOf(min + f * span) }));
+  const ticks = scale.ticks.map((value) => ({ value, y: yOf(value) }));
   return { bars, ticks, max };
 }
 
