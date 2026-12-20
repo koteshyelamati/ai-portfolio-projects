@@ -133,3 +133,26 @@ def test_dimension_filter_rejects_dotted_keys(table):
     repo, base = _regional(table)
     with pytest.raises(ValueError, match="must not contain"):
         repo.query_events("orders", base, base, {"a.b": "x"})
+
+
+def test_dimension_values_are_distinct_and_sorted(table):
+    repo, base = _regional(table)
+    assert repo.dimension_values("orders", base, base) == {
+        "region": ["eu-west-1", "us-east-1"],
+        "tier": ["free", "pro"],
+    }
+
+
+def test_dimension_values_respect_the_time_range(table):
+    repo, base = _regional(table)
+    repo.put_events([MetricEvent(name="orders", value=1, timestamp=base + timedelta(days=1), dimensions={"host": "a"})])
+    assert "host" not in repo.dimension_values("orders", base, base + timedelta(hours=1))
+
+
+def test_dimension_values_cap_high_cardinality_keys(table, monkeypatch):
+    monkeypatch.setattr(repo_mod, "MAX_VALUES_PER_DIMENSION", 3)
+    repo = MetricsRepository(table)
+    repo.put_events([ev("orders", i, 1, request_id=f"r{i}") for i in range(10)])
+    values = repo.dimension_values("orders", T0, T0 + timedelta(hours=1))
+    # One over the cap is kept so the handler can tell the key was truncated.
+    assert len(values["request_id"]) == 4

@@ -21,6 +21,7 @@ from boto3.dynamodb.conditions import Attr, ConditionBase, Key
 from .models import MetricEvent, format_timestamp, parse_timestamp
 
 REGISTRY_PK = "METRICS"
+MAX_VALUES_PER_DIMENSION = 100
 MAX_EVENTS_PER_QUERY = 50_000
 # '~' sorts after every character used in ids, so "<ts>#~" is an inclusive upper bound.
 SK_UPPER_SUFFIX = "#~"
@@ -85,6 +86,30 @@ class MetricsRepository:
             if len(events) > MAX_EVENTS_PER_QUERY:
                 raise RangeTooLargeError(f"more than {MAX_EVENTS_PER_QUERY} events in range; narrow it")
         return events
+
+    def dimension_values(self, name: str, start: datetime, end: datetime) -> dict[str, list[str]]:
+        """Distinct dimension values seen for ``name`` in [start, end], sorted.
+
+        Reads only the ``dimensions`` attribute. Each key keeps at most
+        ``MAX_VALUES_PER_DIMENSION`` values so a high-cardinality key (a request id
+        put in a dimension by mistake) can't blow up the response; those keys are
+        reported in ``truncated`` by the handler.
+        """
+        seen: dict[str, set[str]] = {}
+        scanned = 0
+        for item in self._paginate(
+            KeyConditionExpression=self._range_condition(name, start, end),
+            ProjectionExpression="#d",
+            ExpressionAttributeNames={"#d": "dimensions"},
+        ):
+            scanned += 1
+            if scanned > MAX_EVENTS_PER_QUERY:
+                raise RangeTooLargeError(f"more than {MAX_EVENTS_PER_QUERY} events in range; narrow it")
+            for key, value in (item.get("dimensions") or {}).items():
+                values = seen.setdefault(key, set())
+                if len(values) <= MAX_VALUES_PER_DIMENSION:
+                    values.add(value)
+        return {key: sorted(values) for key, values in sorted(seen.items())}
 
     @staticmethod
     def _range_condition(name: str, start: datetime, end: datetime) -> ConditionBase:
