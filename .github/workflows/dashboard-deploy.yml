@@ -1,0 +1,136 @@
+name: dashboard-deploy
+
+# Checks the deploy templates on every PR. Deploys main to AWS through a GitHub
+# OIDC role (no stored keys) only when the DASHBOARD_DEPLOY_ROLE_ARN variable is set.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "react-lambda-dashboard/**"
+      - ".github/workflows/dashboard-deploy.yml"
+  pull_request:
+    paths:
+      - "react-lambda-dashboard/deploy/**"
+      - ".github/workflows/dashboard-deploy.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dashboard-deploy-${{ github.ref }}
+  cancel-in-progress: false # never interrupt a CloudFormation update halfway
+
+env:
+  STACK_PREFIX: metrics-dashboard
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: react-lambda-dashboard/deploy
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: react-lambda-dashboard/deploy/requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - run: cfn-lint *.yaml
+      - run: python -m pytest -q
+
+  deploy:
+    needs: check
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.DASHBOARD_DEPLOY_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    environment:
+      name: dashboard-production
+      url: ${{ steps.web.outputs.url }}
+    permissions:
+      contents: read
+      id-token: write # OIDC token for sts:AssumeRoleWithWebIdentity
+    env:
+      AWS_REGION: ${{ vars.DASHBOARD_AWS_REGION || 'eu-west-1' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: react-lambda-dashboard/frontend/package-lock.json
+      - uses: aws-actions/setup-sam@v2
+        with:
+          use-installer: true
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.DASHBOARD_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      # Hosting first: its CloudFront URL is the API's CORS origin.
+      - name: Deploy hosting stack
+        id: web
+        run: |
+          aws cloudformation deploy --no-fail-on-empty-changeset \
+            --stack-name "$STACK_PREFIX-web" \
+            --template-file react-lambda-dashboard/deploy/frontend-hosting.yaml
+          out() { aws cloudformation describe-stacks --stack-name "$STACK_PREFIX-web" \
+            --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text; }
+          echo "url=$(out DashboardUrl)" >> "$GITHUB_OUTPUT"
+          echo "bucket=$(out BucketName)" >> "$GITHUB_OUTPUT"
+          echo "distribution=$(out DistributionId)" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy API stack
+        id: api
+        working-directory: react-lambda-dashboard/backend
+        run: |
+          sam build
+          sam deploy --no-confirm-changeset --no-fail-on-empty-changeset \
+            --stack-name "$STACK_PREFIX-api" \
+            --s3-bucket "${{ vars.DASHBOARD_ARTIFACT_BUCKET }}" --s3-prefix "$STACK_PREFIX-api" \
+            --capabilities CAPABILITY_IAM \
+            --parameter-overrides "AllowedOrigin=${{ steps.web.outputs.url }}"
+          url=$(aws cloudformation describe-stacks --stack-name "$STACK_PREFIX-api" \
+            --query "Stacks[0].Outputs[?OutputKey=='ApiUrl'].OutputValue" --output text)
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+      - name: Build and upload the dashboard
+        working-directory: react-lambda-dashboard/frontend
+        env:
+          VITE_API_URL: ${{ steps.api.outputs.url }}
+          BUCKET: ${{ steps.web.outputs.bucket }}
+        run: |
+          npm ci
+          npm run build
+          # Hashed assets are immutable; index.html must be revalidated so a deploy shows up at once.
+          aws s3 sync dist/assets "s3://$BUCKET/assets" --delete --cache-control "public,max-age=31536000,immutable"
+          aws s3 sync dist "s3://$BUCKET" --delete --exclude "assets/*" --cache-control "no-cache"
+          aws cloudfront create-invalidation --distribution-id "${{ steps.web.outputs.distribution }}" --paths /index.html /
+
+      - name: Smoke test
+        env:
+          API_URL: ${{ steps.api.outputs.url }}
+          SITE_URL: ${{ steps.web.outputs.url }}
+        run: |
+          pip install ./react-lambda-dashboard/producer
+          # Unsigned ingest must be refused by the IAM authorizer...
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -d '{"name":"x","value":1}' "$API_URL/events")
+          test "$code" = 403 || { echo "unsigned POST /events returned $code, expected 403"; exit 1; }
+          # ...and a SigV4-signed one accepted.
+          python -m metrics_client --endpoint "$API_URL" deploy.smoke 1 --dim sha=${GITHUB_SHA::7}
+          curl -sf "$API_URL/metrics" | grep -q '"deploy.smoke"'
+          curl -sf -o /dev/null "$SITE_URL/"
+          curl -sf -o /dev/null "$SITE_URL/some/deep/link"   # SPA fallback
+          echo "Dashboard: $SITE_URL" >> "$GITHUB_STEP_SUMMARY"
+
+  not-configured:
+    needs: check
+    if: github.event_name != 'pull_request' && vars.DASHBOARD_DEPLOY_ROLE_ARN == ''
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "::notice::Deploy skipped - set DASHBOARD_DEPLOY_ROLE_ARN (see react-lambda-dashboard/deploy/DEPLOY.md)"
