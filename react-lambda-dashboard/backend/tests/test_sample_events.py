@@ -35,6 +35,17 @@ def test_sample_events_drive_both_functions(repo):
     assert sum(p["count"] for p in body["points"]) == 1
 
 
+def test_dimension_sample_events(repo):
+    handlers.ingest(load("post-events.json"), None)
+
+    dims = json.loads(handlers.query(load("dimensions.json"), None)["body"])
+    assert dims["dimensions"] == {"region": ["eu-west-1"]}
+
+    series = json.loads(handlers.query(load("series-by-region.json"), None)["body"])
+    assert series["dimensions"] == {"region": "eu-west-1"}
+    assert sum(p["sum"] for p in series["points"]) == 3
+
+
 def test_every_sample_event_has_a_known_route():
     for path in EVENTS.glob("*.json"):
         route = json.loads(path.read_text())["routeKey"]

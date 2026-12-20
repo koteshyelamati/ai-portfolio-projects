@@ -21,6 +21,17 @@ def test_to_event_matches_path_templates():
     assert event["queryStringParameters"] == {"bucket": "day", "from": "2026-12-01T00:00:00Z"}
 
 
+def test_to_event_joins_repeated_parameters_like_http_api():
+    event, _ = to_event("GET", "/metrics/orders/summary?dimension=region:eu-west-1&dimension=tier:pro", None)
+    assert event["queryStringParameters"] == {"dimension": "region:eu-west-1,tier:pro"}
+
+
+def test_to_event_routes_dimensions():
+    event, fn = to_event("GET", "/metrics/orders/dimensions", None)
+    assert fn is handlers.query
+    assert event["routeKey"] == "GET /metrics/{name}/dimensions"
+
+
 def test_to_event_unknown_route():
     assert to_event("DELETE", "/metrics", None) == (None, None)
     assert to_event("GET", "/events", None) == (None, None)

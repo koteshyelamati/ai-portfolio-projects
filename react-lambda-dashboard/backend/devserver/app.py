@@ -49,12 +49,20 @@ def start_mock_table():
     return repo, mock
 
 
+def _query_parameters(raw: str) -> dict[str, str]:
+    # Like API Gateway HTTP API: repeated parameters are joined with commas.
+    joined: dict[str, str] = {}
+    for key, value in parse_qsl(raw):
+        joined[key] = f"{joined[key]},{value}" if key in joined else value
+    return joined
+
+
 def to_event(method: str, raw_path: str, body: bytes | None):
     url = urlsplit(raw_path)
     for route_method, pattern, key, fn in COMPILED:
         match = pattern.match(url.path)
         if match and route_method == method:
-            query = dict(parse_qsl(url.query))
+            query = _query_parameters(url.query)
             event = {
                 "version": "2.0",
                 "routeKey": key,
