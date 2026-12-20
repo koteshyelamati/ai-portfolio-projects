@@ -106,7 +106,7 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       Handler: metrics_api.handlers.query
-      Description: GET /metrics, /metrics/{name}/summary, /metrics/{name}/series
+      Description: GET /metrics, /metrics/{name}/summary, /series and /dimensions
       Policies:
         - DynamoDBReadPolicy:
             TableName: !Ref MetricsTable
@@ -129,6 +129,12 @@ Resources:
             ApiId: !Ref HttpApi
             Method: GET
             Path: /metrics/{name}/series
+        Dimensions:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Method: GET
+            Path: /metrics/{name}/dimensions
 
   ApiAccessLogs:
     Type: AWS::Logs::LogGroup

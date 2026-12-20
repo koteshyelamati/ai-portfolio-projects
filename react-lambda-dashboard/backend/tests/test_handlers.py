@@ -196,3 +196,98 @@ def test_unexpected_errors_are_hidden(repo, monkeypatch):
 def test_responses_are_json(repo):
     resp = handlers.query(http_event("GET /metrics"), None)
     assert resp["headers"]["content-type"] == "application/json"
+
+
+# --- dimensions ---------------------------------------------------------------
+
+
+def seed_regions(repo):
+    post_events(
+        {
+            "events": [
+                {"name": "orders", "value": 1, "timestamp": "2026-12-19T10:00:00Z", "dimensions": {"region": "us-east-1"}},
+                {"name": "orders", "value": 2, "timestamp": "2026-12-19T10:30:00Z", "dimensions": {"region": "eu-west-1"}},
+                {
+                    "name": "orders",
+                    "value": 4,
+                    "timestamp": "2026-12-19T11:00:00Z",
+                    "dimensions": {"region": "eu-west-1", "tier": "pro"},
+                },
+            ]
+        }
+    )
+
+
+def test_summary_filters_by_dimension(repo):
+    seed_regions(repo)
+    status, body = get("GET /metrics/{name}/summary", "orders", dimension="region:eu-west-1")
+    assert status == 200
+    assert (body["count"], body["sum"]) == (2, 6)
+    assert body["dimensions"] == {"region": "eu-west-1"}
+
+
+def test_series_filters_by_several_dimensions(repo):
+    seed_regions(repo)
+    status, body = get(
+        "GET /metrics/{name}/series",
+        "orders",
+        dimension="region:eu-west-1,tier:pro",
+        **{"from": "2026-12-19T10:00:00Z", "to": "2026-12-19T11:59:59Z"},
+    )
+    assert status == 200
+    assert [p["sum"] for p in body["points"]] == [0, 4]
+
+
+def test_summary_without_filter_has_no_dimensions_field(repo):
+    seed_regions(repo)
+    _, body = get("GET /metrics/{name}/summary", "orders")
+    assert body["count"] == 3
+    assert "dimensions" not in body
+
+
+def test_dimension_values_may_contain_colons(repo):
+    post_events({"name": "orders", "value": 1, "dimensions": {"arn": "arn:aws:sqs:eu-west-1:1:q"}})
+    _, body = get("GET /metrics/{name}/summary", "orders", dimension="arn:arn:aws:sqs:eu-west-1:1:q")
+    assert body["count"] == 1
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ["region", "region:", ":eu-west-1", "re.gion:x", "region:a,region:b", ",".join(f"k{i}:v" for i in range(6))],
+)
+def test_bad_dimension_filters(repo, raw):
+    status, body = get("GET /metrics/{name}/summary", "orders", dimension=raw)
+    assert status == 400
+    assert "dimension" in body["errors"]
+
+
+def test_repeated_identical_filter_is_fine(repo):
+    seed_regions(repo)
+    status, body = get("GET /metrics/{name}/summary", "orders", dimension="region:eu-west-1,region:eu-west-1")
+    assert (status, body["count"]) == (200, 2)
+
+
+def test_dimensions_endpoint_lists_values(repo):
+    seed_regions(repo)
+    status, body = get("GET /metrics/{name}/dimensions", "orders")
+    assert status == 200
+    assert body["dimensions"] == {"region": ["eu-west-1", "us-east-1"], "tier": ["pro"]}
+    assert body["truncated"] == []
+    assert body["from"] == "2026-12-18T12:00:00.000000Z"
+
+
+def test_dimensions_endpoint_reports_truncated_keys(repo, monkeypatch):
+    from metrics_api import repository as repo_mod
+
+    monkeypatch.setattr(repo_mod, "MAX_VALUES_PER_DIMENSION", 2)
+    monkeypatch.setattr(handlers, "MAX_VALUES_PER_DIMENSION", 2)
+    post_events({"events": [{"name": "orders", "value": 1, "dimensions": {"id": f"r{i}"}} for i in range(5)]})
+    _, body = get("GET /metrics/{name}/dimensions", "orders")
+    assert body["truncated"] == ["id"]
+    assert len(body["dimensions"]["id"]) == 2
+
+
+def test_dimensions_endpoint_validates_range(repo):
+    status, body = get("GET /metrics/{name}/dimensions", "orders", **{"from": "nope"})
+    assert status == 400
+    assert "from" in body["errors"]
