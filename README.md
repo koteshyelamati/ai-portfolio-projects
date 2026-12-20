@@ -8,8 +8,8 @@ with its own README, tests and CI.
 |---|---|---|---|
 | [rag-chatbot](rag-chatbot/) | Python, FastAPI, LangChain, pypdf, Docker | Chat with your PDFs: upload documents, ask questions, get cited answers (streamed over SSE). Works offline or with OpenAI; Docker image + App Runner deploy guide. | ✅ Complete |
 | [springboot-angular-tasks](springboot-angular-tasks/) | Java 21, Spring Boot 3, JPA, Flyway, PostgreSQL, Angular 21, Docker, AWS (ECS, RDS, CloudFront, CloudFormation) | Task board: REST API with validation, RFC 7807 errors and overdue tracking, plus an Angular SPA (signals, reactive forms) that shows API field errors inline; Flyway-managed PostgreSQL schema; Docker Compose stack with an end-to-end smoke test; CloudFormation for ECS Fargate + RDS + S3/CloudFront | ✅ Complete |
-| [react-lambda-dashboard](react-lambda-dashboard/) | Python, AWS Lambda, API Gateway HTTP API, DynamoDB, AWS SAM, React 19, TypeScript, Vite | Serverless metrics dashboard: IAM-signed event ingestion, DynamoDB time-range queries with gap-filled buckets, React dashboard with KPIs, chart and shareable URL state; local dev server on mocked DynamoDB | 🚧 In progress |
-| langgraph-research-agent | Python, LangGraph | Multi-agent research assistant | 🗓 Planned |
+| [react-lambda-dashboard](react-lambda-dashboard/) | Python, AWS Lambda, API Gateway HTTP API, DynamoDB, AWS SAM, React 19, TypeScript, Vite, CloudFront, GitHub Actions OIDC | Serverless metrics dashboard: SigV4-signed ingestion with a Python producer client, DynamoDB time-range queries with gap-filled buckets and dimension filters, React dashboard with KPIs, chart, region picker, auto-refresh and shareable URL state; S3 + CloudFront hosting and an OIDC deploy workflow | ✅ Complete |
+| langgraph-research-agent | Python, LangGraph | Multi-agent research assistant | 🗓 Next |
 | s3-glue-pipeline | Python, AWS S3, Glue | Batch data pipeline | 🗓 Planned |
 
 ## Repo conventions

@@ -15,10 +15,15 @@ export interface Stats {
   max: number | null;
 }
 
+/** Dimension filter: every pair must match (`region: "eu-west-1"`). */
+export type DimensionFilter = Record<string, string>;
+
 export interface TimeRange {
   name: string;
   from: string;
   to: string;
+  /** Echo of the filter the API applied; absent when unfiltered. */
+  dimensions?: DimensionFilter;
 }
 
 export type Summary = TimeRange & Stats;
@@ -30,6 +35,15 @@ export interface SeriesPoint extends Stats {
 export interface Series extends TimeRange {
   bucket: Bucket;
   points: SeriesPoint[];
+}
+
+export interface DimensionValues {
+  name: string;
+  from: string;
+  to: string;
+  dimensions: Record<string, string[]>;
+  /** Keys with more values than the API returns. */
+  truncated: string[];
 }
 
 export interface ApiErrorBody {

@@ -1,4 +1,4 @@
-import type { ApiErrorBody, Bucket, MetricInfo, Series, Summary } from "./types";
+import type { ApiErrorBody, Bucket, DimensionFilter, DimensionValues, MetricInfo, Series, Summary } from "./types";
 
 export class ApiError extends Error {
   readonly status: number;
@@ -16,12 +16,23 @@ export class ApiError extends Error {
 export interface RangeQuery {
   from: Date;
   to: Date;
+  /** Only events carrying every pair (summary and series). */
+  dimensions?: DimensionFilter;
+}
+
+/** `{region: "eu-west-1", tier: "pro"}` -> `region:eu-west-1,tier:pro` (sorted, so URLs are stable). */
+export function encodeDimensionFilter(filter: DimensionFilter): string {
+  return Object.entries(filter)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([key, value]) => `${key}:${value}`)
+    .join(",");
 }
 
 export interface MetricsApi {
   listMetrics(signal?: AbortSignal): Promise<MetricInfo[]>;
   summary(name: string, range: RangeQuery, signal?: AbortSignal): Promise<Summary>;
   series(name: string, range: RangeQuery, bucket: Bucket, signal?: AbortSignal): Promise<Series>;
+  dimensions(name: string, range: RangeQuery, signal?: AbortSignal): Promise<DimensionValues>;
 }
 
 type Fetch = typeof fetch;
@@ -48,6 +59,10 @@ export function createClient(baseUrl: string, fetchImpl: Fetch = (...args) => fe
   }
 
   const rangeParams = ({ from, to }: RangeQuery) => ({ from: from.toISOString(), to: to.toISOString() });
+  const filterParams = (range: RangeQuery): Record<string, string> => {
+    const encoded = encodeDimensionFilter(range.dimensions ?? {});
+    return encoded ? { ...rangeParams(range), dimension: encoded } : rangeParams(range);
+  };
   const metricPath = (name: string, leaf: string) => `/metrics/${encodeURIComponent(name)}/${leaf}`;
 
   return {
@@ -56,10 +71,14 @@ export function createClient(baseUrl: string, fetchImpl: Fetch = (...args) => fe
       return body.metrics;
     },
     summary(name, range, signal) {
-      return get<Summary>(metricPath(name, "summary"), rangeParams(range), signal);
+      return get<Summary>(metricPath(name, "summary"), filterParams(range), signal);
     },
     series(name, range, bucket, signal) {
-      return get<Series>(metricPath(name, "series"), { ...rangeParams(range), bucket }, signal);
+      return get<Series>(metricPath(name, "series"), { ...filterParams(range), bucket }, signal);
+    },
+    dimensions(name, range, signal) {
+      // Values for the whole range, ignoring any filter, so the picker can switch freely.
+      return get<DimensionValues>(metricPath(name, "dimensions"), rangeParams(range), signal);
     },
   };
 }

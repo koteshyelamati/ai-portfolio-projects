@@ -4,6 +4,8 @@ import type { MetricInfo } from "./api/types";
 import { Controls, type Selection } from "./components/Controls";
 import { KpiCards } from "./components/KpiCards";
 import { SeriesChart } from "./components/SeriesChart";
+import { useAutoRefresh } from "./hooks/useAutoRefresh";
+import { useDimensions } from "./hooks/useDimensions";
 import { useMetricData } from "./hooks/useMetricData";
 import { findPreset } from "./lib/range";
 import { selectionFromSearch, selectionToSearch, updateSelection } from "./lib/selection";
@@ -45,11 +47,17 @@ export function App({ api, now = () => new Date() }: Props) {
     if (search !== window.location.search) window.history.replaceState(null, "", search);
   }, [list.status, selection]);
 
-  const data = useMetricData(api, selection.metric, selection.range, selection.bucket, refreshToken, now);
+  const data = useMetricData(api, selection.metric, selection.range, selection.bucket, refreshToken, now, selection.dims);
+  const dimensions = useDimensions(api, selection.metric, selection.range, refreshToken, now);
+  const filterLabel = Object.entries(selection.dims)
+    .map(([key, value]) => `${key}=${value}`)
+    .join(", ");
   // While another metric loads, hide the previous metric's numbers rather than label them with the new name.
   // Stale data for the same metric (range change, refresh) stays visible, dimmed by aria-busy.
   const summary = data.summary?.name === selection.metric ? data.summary : null;
   const series = data.series?.name === selection.metric ? data.series : null;
+  const refresh = useCallback(() => setRefreshToken((n) => n + 1), []);
+  useAutoRefresh(list.status === "ready" && selection.live && !!selection.metric, data.loading, refresh);
   const onChange = useCallback((change: Partial<Selection>) => setRequested((cur) => updateSelection(cur, change)), []);
   const retryList = () => {
     setList({ status: "loading" });
@@ -85,8 +93,9 @@ export function App({ api, now = () => new Date() }: Props) {
             metrics={metrics}
             selection={selection}
             onChange={onChange}
-            onRefresh={() => setRefreshToken((n) => n + 1)}
+            onRefresh={refresh}
             now={now()}
+            dimensions={dimensions}
           />
           {data.error && (
             <div role="alert" className="error">
@@ -97,6 +106,7 @@ export function App({ api, now = () => new Date() }: Props) {
           <section className="panel" aria-busy={data.loading}>
             <h2>
               {selection.stat} of <code>{selection.metric}</code> per {selection.bucket}
+              {filterLabel && <span className="filter"> where {filterLabel}</span>}
             </h2>
             {series ? (
               <SeriesChart
