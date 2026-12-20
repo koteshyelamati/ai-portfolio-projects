@@ -1,4 +1,4 @@
-import type { Bucket, MetricInfo } from "../api/types";
+import type { Bucket, DimensionFilter, MetricInfo } from "../api/types";
 import { formatRelative } from "../lib/format";
 import { allowedBuckets, findPreset, PRESETS } from "../lib/range";
 import type { ChartStat } from "./SeriesChart";
@@ -8,6 +8,8 @@ export interface Selection {
   range: string;
   bucket: Bucket;
   stat: ChartStat;
+  /** Dimension filter, e.g. `{region: "eu-west-1"}`; empty for all events. */
+  dims: DimensionFilter;
 }
 
 interface Props {
