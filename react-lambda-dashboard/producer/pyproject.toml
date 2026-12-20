@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "metrics-client"
+version = "0.1.0"
+description = "Producer client for the react-lambda-dashboard metrics API (SigV4-signed, batched, retried)"
+requires-python = ">=3.12"
+dependencies = ["botocore>=1.35"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[tool.setuptools]
+packages = ["metrics_client"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"

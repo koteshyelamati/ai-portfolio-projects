@@ -7,21 +7,28 @@ permissions and can scale independently:
   query   GET  /metrics
           GET  /metrics/{name}/summary?from=&to=
           GET  /metrics/{name}/series?from=&to=&bucket=
+          GET  /metrics/{name}/dimensions?from=&to=
+
+summary and series take ``dimension=key:value[,key:value...]`` to keep only events
+carrying every listed pair.
 """
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 from .aggregation import BUCKETS, bucketize, summarize
 from .http import HttpError, api_handler, json_body, path_param, query_params, response
 from .models import NAME_PATTERN, MetricEvent, ValidationError, format_timestamp, parse_timestamp
-from .repository import MetricsRepository, RangeTooLargeError
+from .repository import MAX_VALUES_PER_DIMENSION, MetricsRepository, RangeTooLargeError
 
 MAX_BATCH = 500
 DEFAULT_RANGE = timedelta(hours=24)
 MAX_RANGE = timedelta(days=90)
+MAX_DIMENSION_FILTERS = 5
+DIMENSION_KEY_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 _repository: MetricsRepository | None = None
 _clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)  # noqa: E731
@@ -106,15 +113,41 @@ def _time_range(params: dict[str, str]) -> tuple[datetime, datetime]:
     return start, end
 
 
-def _load(name: str, start: datetime, end: datetime) -> list[MetricEvent]:
+def _dimension_filter(params: dict[str, str]) -> dict[str, str]:
+    """Parse ``dimension=region:eu-west-1,tier:pro``.
+
+    HTTP API joins repeated query parameters with commas, so
+    ``?dimension=a:1&dimension=b:2`` arrives in the same form as ``a:1,b:2``.
+    Values are split on the first ':' only, so they may contain colons.
+    """
+    raw = params.get("dimension")
+    if raw is None:
+        return {}
+    filters: dict[str, str] = {}
+    for pair in raw.split(","):
+        key, sep, value = pair.partition(":")
+        if not sep or not DIMENSION_KEY_PATTERN.match(key) or not value:
+            raise HttpError(400, "invalid dimension filter", {"dimension": f"expected key:value pairs, got {pair!r}"})
+        if key in filters and filters[key] != value:
+            raise HttpError(400, "invalid dimension filter", {"dimension": f"conflicting values for {key!r}"})
+        filters[key] = value
+    if len(filters) > MAX_DIMENSION_FILTERS:
+        raise HttpError(400, "invalid dimension filter", {"dimension": f"at most {MAX_DIMENSION_FILTERS} filters"})
+    return filters
+
+
+def _load(name: str, start: datetime, end: datetime, dimensions: dict[str, str] | None = None) -> list[MetricEvent]:
     try:
-        return get_repository().query_events(name, start, end)
+        return get_repository().query_events(name, start, end, dimensions or None)
     except RangeTooLargeError as exc:
         raise HttpError(400, str(exc)) from exc
 
 
-def _range_body(name: str, start: datetime, end: datetime) -> dict[str, Any]:
-    return {"name": name, "from": format_timestamp(start), "to": format_timestamp(end)}
+def _range_body(name: str, start: datetime, end: datetime, dimensions: dict[str, str] | None = None) -> dict[str, Any]:
+    body: dict[str, Any] = {"name": name, "from": format_timestamp(start), "to": format_timestamp(end)}
+    if dimensions:
+        body["dimensions"] = dimensions
+    return body
 
 
 def list_metrics(event: dict[str, Any]) -> dict[str, Any]:
@@ -124,9 +157,11 @@ def list_metrics(event: dict[str, Any]) -> dict[str, Any]:
 
 def metric_summary(event: dict[str, Any]) -> dict[str, Any]:
     name = _metric_name(event)
-    start, end = _time_range(query_params(event))
-    stats = summarize(e.value for e in _load(name, start, end))
-    return response(200, {**_range_body(name, start, end), **stats.to_dict()})
+    params = query_params(event)
+    start, end = _time_range(params)
+    dims = _dimension_filter(params)
+    stats = summarize(e.value for e in _load(name, start, end, dims))
+    return response(200, {**_range_body(name, start, end, dims), **stats.to_dict()})
 
 
 def metric_series(event: dict[str, Any]) -> dict[str, Any]:
@@ -136,17 +171,31 @@ def metric_series(event: dict[str, Any]) -> dict[str, Any]:
     if bucket not in BUCKETS:
         raise HttpError(400, "invalid bucket", {"bucket": f"must be one of {', '.join(BUCKETS)}"})
     start, end = _time_range(params)
+    dims = _dimension_filter(params)
     try:
-        points = bucketize(_load(name, start, end), start, end, bucket)
+        points = bucketize(_load(name, start, end, dims), start, end, bucket)
     except ValueError as exc:
         raise HttpError(400, "invalid bucket", {"bucket": str(exc)}) from exc
-    return response(200, {**_range_body(name, start, end), "bucket": bucket, "points": points})
+    return response(200, {**_range_body(name, start, end, dims), "bucket": bucket, "points": points})
+
+
+def metric_dimensions(event: dict[str, Any]) -> dict[str, Any]:
+    name = _metric_name(event)
+    start, end = _time_range(query_params(event))
+    try:
+        found = get_repository().dimension_values(name, start, end)
+    except RangeTooLargeError as exc:
+        raise HttpError(400, str(exc)) from exc
+    truncated = sorted(key for key, values in found.items() if len(values) > MAX_VALUES_PER_DIMENSION)
+    dimensions = {key: values[:MAX_VALUES_PER_DIMENSION] for key, values in found.items()}
+    return response(200, {**_range_body(name, start, end), "dimensions": dimensions, "truncated": truncated})
 
 
 ROUTES: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "GET /metrics": list_metrics,
     "GET /metrics/{name}/summary": metric_summary,
     "GET /metrics/{name}/series": metric_series,
+    "GET /metrics/{name}/dimensions": metric_dimensions,
 }
 
 

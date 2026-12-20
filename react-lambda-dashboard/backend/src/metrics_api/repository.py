@@ -13,14 +13,15 @@ from __future__ import annotations
 import os
 from datetime import datetime, timedelta
 from decimal import Decimal
-from typing import Any, Iterable, Iterator
+from typing import Any, Iterable, Iterator, Mapping
 
 import boto3
-from boto3.dynamodb.conditions import Key
+from boto3.dynamodb.conditions import Attr, ConditionBase, Key
 
 from .models import MetricEvent, format_timestamp, parse_timestamp
 
 REGISTRY_PK = "METRICS"
+MAX_VALUES_PER_DIMENSION = 100
 MAX_EVENTS_PER_QUERY = 50_000
 # '~' sorts after every character used in ids, so "<ts>#~" is an inclusive upper bound.
 SK_UPPER_SUFFIX = "#~"
@@ -65,16 +66,67 @@ class MetricsRepository:
             item["ttl"] = int((event.timestamp + timedelta(days=self._retention_days)).timestamp())
         return item
 
-    def query_events(self, name: str, start: datetime, end: datetime) -> list[MetricEvent]:
-        condition = Key("PK").eq(f"METRIC#{name}") & Key("SK").between(
-            format_timestamp(start), format_timestamp(end) + SK_UPPER_SUFFIX
-        )
+    def query_events(
+        self, name: str, start: datetime, end: datetime, dimensions: Mapping[str, str] | None = None
+    ) -> list[MetricEvent]:
+        """Events for ``name`` in [start, end], optionally only those whose dimensions
+        contain every ``key: value`` pair in ``dimensions``.
+
+        The filter runs server-side in the ``Query`` (a ``FilterExpression``), so only
+        matching items cross the wire. DynamoDB still reads, and bills for, the whole
+        key range, which is why the range limits in the handlers stay the same.
+        """
+        kwargs: dict[str, Any] = {"KeyConditionExpression": self._range_condition(name, start, end)}
+        dimension_filter = self._dimension_filter(dimensions or {})
+        if dimension_filter is not None:
+            kwargs["FilterExpression"] = dimension_filter
         events = []
-        for item in self._paginate(KeyConditionExpression=condition):
+        for item in self._paginate(**kwargs):
             events.append(self._event_from_item(name, item))
             if len(events) > MAX_EVENTS_PER_QUERY:
                 raise RangeTooLargeError(f"more than {MAX_EVENTS_PER_QUERY} events in range; narrow it")
         return events
+
+    def dimension_values(self, name: str, start: datetime, end: datetime) -> dict[str, list[str]]:
+        """Distinct dimension values seen for ``name`` in [start, end], sorted.
+
+        Reads only the ``dimensions`` attribute. Each key keeps at most
+        ``MAX_VALUES_PER_DIMENSION`` values so a high-cardinality key (a request id
+        put in a dimension by mistake) can't blow up the response; those keys are
+        reported in ``truncated`` by the handler.
+        """
+        seen: dict[str, set[str]] = {}
+        scanned = 0
+        for item in self._paginate(
+            KeyConditionExpression=self._range_condition(name, start, end),
+            ProjectionExpression="#d",
+            ExpressionAttributeNames={"#d": "dimensions"},
+        ):
+            scanned += 1
+            if scanned > MAX_EVENTS_PER_QUERY:
+                raise RangeTooLargeError(f"more than {MAX_EVENTS_PER_QUERY} events in range; narrow it")
+            for key, value in (item.get("dimensions") or {}).items():
+                values = seen.setdefault(key, set())
+                if len(values) <= MAX_VALUES_PER_DIMENSION:
+                    values.add(value)
+        return {key: sorted(values) for key, values in sorted(seen.items())}
+
+    @staticmethod
+    def _range_condition(name: str, start: datetime, end: datetime) -> ConditionBase:
+        return Key("PK").eq(f"METRIC#{name}") & Key("SK").between(
+            format_timestamp(start), format_timestamp(end) + SK_UPPER_SUFFIX
+        )
+
+    @staticmethod
+    def _dimension_filter(dimensions: Mapping[str, str]) -> ConditionBase | None:
+        condition: ConditionBase | None = None
+        for key, value in sorted(dimensions.items()):
+            if "." in key:
+                # boto3 would read "a.b" as a nested path; the API rejects such keys earlier.
+                raise ValueError(f"dimension key {key!r} must not contain '.'")
+            clause = Attr(f"dimensions.{key}").eq(value)
+            condition = clause if condition is None else condition & clause
+        return condition
 
     def list_metrics(self) -> list[dict[str, str]]:
         items = self._paginate(KeyConditionExpression=Key("PK").eq(REGISTRY_PK))

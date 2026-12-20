@@ -1,0 +1,10 @@
+{
+  "version": "2.0",
+  "routeKey": "GET /metrics/{name}/series",
+  "rawPath": "/metrics/orders/series",
+  "rawQueryString": "bucket=hour&dimension=region:eu-west-1",
+  "pathParameters": {"name": "orders"},
+  "queryStringParameters": {"bucket": "hour", "dimension": "region:eu-west-1"},
+  "requestContext": {"http": {"method": "GET", "path": "/metrics/orders/series"}},
+  "isBase64Encoded": false
+}

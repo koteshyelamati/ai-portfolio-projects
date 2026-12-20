@@ -1,0 +1,10 @@
+{
+  "version": "2.0",
+  "routeKey": "GET /metrics/{name}/dimensions",
+  "rawPath": "/metrics/orders/dimensions",
+  "rawQueryString": "",
+  "pathParameters": {"name": "orders"},
+  "queryStringParameters": null,
+  "requestContext": {"http": {"method": "GET", "path": "/metrics/orders/dimensions"}},
+  "isBase64Encoded": false
+}
