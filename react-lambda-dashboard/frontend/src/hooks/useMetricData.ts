@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import type { MetricsApi } from "../api/client";
-import type { Bucket, Series, Summary } from "../api/types";
+import { encodeDimensionFilter, type MetricsApi, type RangeQuery } from "../api/client";
+import type { Bucket, DimensionFilter, Series, Summary } from "../api/types";
 import { findPreset, rangeFor } from "../lib/range";
 
 export interface MetricData {
@@ -9,6 +9,8 @@ export interface MetricData {
   series: Series | null;
   error: Error | null;
 }
+
+const NO_FILTER: DimensionFilter = {};
 
 interface Loaded {
   key: string;
@@ -29,14 +31,17 @@ export function useMetricData(
   bucket: Bucket,
   refreshToken: number,
   now: () => Date = () => new Date(),
+  dims: DimensionFilter = NO_FILTER,
 ): MetricData {
-  const key = `${metric}|${rangeId}|${bucket}|${refreshToken}`;
+  const filter = encodeDimensionFilter(dims);
+  const key = `${metric}|${rangeId}|${bucket}|${filter}|${refreshToken}`;
   const [loaded, setLoaded] = useState<Loaded>({ key: "", summary: null, series: null, error: null });
 
   useEffect(() => {
     if (!metric) return;
     const controller = new AbortController();
-    const range = rangeFor(findPreset(rangeId), now());
+    const range: RangeQuery = rangeFor(findPreset(rangeId), now());
+    if (filter) range.dimensions = dims;
     Promise.all([api.summary(metric, range, controller.signal), api.series(metric, range, bucket, controller.signal)])
       .then(([summary, series]) => setLoaded({ key, summary, series, error: null }))
       .catch((error: unknown) => {
@@ -47,7 +52,7 @@ export function useMetricData(
     return () => controller.abort();
     // `now` is a clock injected for tests; a new function identity must not refetch.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [api, key, metric, rangeId, bucket]);
+  }, [api, key, metric, rangeId, bucket]); // `dims` is covered by `filter` in `key`
 
   if (!metric) return { loading: false, summary: null, series: null, error: null };
   const current = loaded.key === key;

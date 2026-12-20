@@ -1,4 +1,4 @@
-import type { Bucket, DimensionFilter, MetricInfo } from "../api/types";
+import type { Bucket, DimensionFilter, DimensionValues, MetricInfo } from "../api/types";
 import { formatRelative } from "../lib/format";
 import { allowedBuckets, findPreset, PRESETS } from "../lib/range";
 import type { ChartStat } from "./SeriesChart";
@@ -18,13 +18,28 @@ interface Props {
   onChange: (next: Partial<Selection>) => void;
   onRefresh: () => void;
   now: Date;
+  dimensions?: DimensionValues | null;
+}
+
+/** Options for one key; a value from the URL that wasn't seen in this range stays selectable. */
+function optionsFor(values: string[], selected: string | undefined): string[] {
+  return selected && !values.includes(selected) ? [selected, ...values] : values;
 }
 
 const STATS: ChartStat[] = ["sum", "avg", "max", "min", "count"];
 
-export function Controls({ metrics, selection, onChange, onRefresh, now }: Props) {
+export function Controls({ metrics, selection, onChange, onRefresh, now, dimensions }: Props) {
   const preset = findPreset(selection.range);
   const current = metrics.find((m) => m.name === selection.metric);
+  const dimensionKeys = [
+    ...new Set([...Object.keys(dimensions?.dimensions ?? {}), ...Object.keys(selection.dims)]),
+  ].sort();
+  const setDimension = (key: string, value: string) => {
+    const dims = { ...selection.dims };
+    if (value) dims[key] = value;
+    else delete dims[key];
+    onChange({ dims });
+  };
 
   return (
     <form className="controls" onSubmit={(e) => e.preventDefault()}>
@@ -63,6 +78,20 @@ export function Controls({ metrics, selection, onChange, onRefresh, now }: Props
           </label>
         ))}
       </fieldset>
+      {dimensionKeys.map((key) => (
+        <label key={key} className="dimension">
+          {key}
+          <select value={selection.dims[key] ?? ""} onChange={(e) => setDimension(key, e.target.value)}>
+            <option value="">All</option>
+            {optionsFor(dimensions?.dimensions[key] ?? [], selection.dims[key]).map((value) => (
+              <option key={value} value={value}>
+                {value}
+              </option>
+            ))}
+          </select>
+          {dimensions?.truncated.includes(key) && <small>first 100 shown</small>}
+        </label>
+      ))}
       <label>
         Chart
         <select value={selection.stat} onChange={(e) => onChange({ stat: e.target.value as ChartStat })}>

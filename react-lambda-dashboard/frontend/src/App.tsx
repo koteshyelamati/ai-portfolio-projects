@@ -4,6 +4,7 @@ import type { MetricInfo } from "./api/types";
 import { Controls, type Selection } from "./components/Controls";
 import { KpiCards } from "./components/KpiCards";
 import { SeriesChart } from "./components/SeriesChart";
+import { useDimensions } from "./hooks/useDimensions";
 import { useMetricData } from "./hooks/useMetricData";
 import { findPreset } from "./lib/range";
 import { selectionFromSearch, selectionToSearch, updateSelection } from "./lib/selection";
@@ -45,7 +46,11 @@ export function App({ api, now = () => new Date() }: Props) {
     if (search !== window.location.search) window.history.replaceState(null, "", search);
   }, [list.status, selection]);
 
-  const data = useMetricData(api, selection.metric, selection.range, selection.bucket, refreshToken, now);
+  const data = useMetricData(api, selection.metric, selection.range, selection.bucket, refreshToken, now, selection.dims);
+  const dimensions = useDimensions(api, selection.metric, selection.range, refreshToken, now);
+  const filterLabel = Object.entries(selection.dims)
+    .map(([key, value]) => `${key}=${value}`)
+    .join(", ");
   // While another metric loads, hide the previous metric's numbers rather than label them with the new name.
   // Stale data for the same metric (range change, refresh) stays visible, dimmed by aria-busy.
   const summary = data.summary?.name === selection.metric ? data.summary : null;
@@ -87,6 +92,7 @@ export function App({ api, now = () => new Date() }: Props) {
             onChange={onChange}
             onRefresh={() => setRefreshToken((n) => n + 1)}
             now={now()}
+            dimensions={dimensions}
           />
           {data.error && (
             <div role="alert" className="error">
@@ -97,6 +103,7 @@ export function App({ api, now = () => new Date() }: Props) {
           <section className="panel" aria-busy={data.loading}>
             <h2>
               {selection.stat} of <code>{selection.metric}</code> per {selection.bucket}
+              {filterLabel && <span className="filter"> where {filterLabel}</span>}
             </h2>
             {series ? (
               <SeriesChart

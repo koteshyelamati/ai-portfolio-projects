@@ -143,4 +143,60 @@ describe("App", () => {
     expect(await screen.findByText(/No metrics yet/)).toBeInTheDocument();
     expect(listMetrics).toHaveBeenCalledTimes(2);
   });
+
+  describe("dimension filter", () => {
+    it("filters by a picked dimension value and keeps it in the URL", async () => {
+      window.history.replaceState(null, "", "/?metric=orders");
+      const user = userEvent.setup();
+      const api = fakeApi();
+      render(<App api={api} now={now} />);
+
+      const picker = await screen.findByLabelText("region");
+      await user.selectOptions(picker, "eu-west-1");
+      await waitFor(() =>
+        expect(api.series).toHaveBeenLastCalledWith(
+          "orders",
+          { from: new Date("2026-12-18T12:00:00Z"), to: NOW, dimensions: { region: "eu-west-1" } },
+          "hour",
+          expect.any(AbortSignal),
+        ),
+      );
+      expect(api.summary).toHaveBeenLastCalledWith("orders", expect.objectContaining({ dimensions: { region: "eu-west-1" } }), expect.any(AbortSignal));
+      expect(new URLSearchParams(window.location.search).get("dim")).toBe("region:eu-west-1");
+      expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent("where region=eu-west-1");
+
+      await user.selectOptions(picker, "All");
+      await waitFor(() => expect(new URLSearchParams(window.location.search).has("dim")).toBe(false));
+    });
+
+    it("restores the filter from the URL, even for a value not seen in this range", async () => {
+      window.history.replaceState(null, "", "/?metric=orders&dim=region:ap-south-1");
+      const api = fakeApi();
+      render(<App api={api} now={now} />);
+
+      await waitFor(() => expect(screen.getByLabelText("region")).toHaveValue("ap-south-1"));
+      expect(api.summary).toHaveBeenCalledWith("orders", expect.objectContaining({ dimensions: { region: "ap-south-1" } }), expect.any(AbortSignal));
+    });
+
+    it("clears the filter when switching metric", async () => {
+      window.history.replaceState(null, "", "/?metric=orders&dim=region:eu-west-1");
+      const user = userEvent.setup();
+      render(<App api={fakeApi()} now={now} />);
+      await screen.findByLabelText("region");
+
+      await user.selectOptions(screen.getByLabelText("Metric"), "checkout_latency_ms");
+      await waitFor(() => expect(screen.queryByLabelText("region")).toBeNull());
+      expect(window.location.search).not.toContain("dim=");
+    });
+
+    it("hides the picker, but still shows the chart, when /dimensions fails", async () => {
+      window.history.replaceState(null, "", "/?metric=orders");
+      const api = fakeApi({ dimensions: vi.fn().mockRejectedValue(apiError(500, "internal error")) });
+      render(<App api={api} now={now} />);
+
+      await screen.findByRole("img", { name: "sum of orders per hour" });
+      expect(screen.queryByLabelText("region")).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+  });
 });
