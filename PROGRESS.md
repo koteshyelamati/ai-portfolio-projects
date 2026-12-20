@@ -2,24 +2,46 @@
 
 ## Active project
 
-**react-lambda-dashboard** — 🚧 in progress (started 2026-12-19). Metrics API (Python Lambda +
-HTTP API + DynamoDB, SAM template) and React dashboard are merged with CI; not yet deployed
-from CI (no AWS credentials in this repo).
+**langgraph-research-agent** — 🗓 next, not started. Start it in `langgraph-research-agent/`.
 
+**react-lambda-dashboard** — ✅ complete (2026-12-20). Deploy workflow is in place but skipped
+until `DASHBOARD_DEPLOY_ROLE_ARN` is set (see `react-lambda-dashboard/deploy/DEPLOY.md`).
 **springboot-angular-tasks** — ✅ complete (2026-12-18).
 **rag-chatbot** — ✅ complete (2026-12-16).
 
 ## Next steps
 
-1. Dimension filters: `?dimension=region:eu-west-1` on summary/series (filter in the query,
-   keep the key design), plus a region picker in the dashboard
-2. Deploy: GitHub Actions workflow with an OIDC role → `sam build && sam deploy`, SPA to
-   S3 + CloudFront, `AllowedOrigin` wired to the distribution; document the producer IAM policy
-3. Small Python producer (`metrics_client`) that signs `POST /events` with SigV4 (botocore),
-   batches and retries; auto-refresh toggle in the dashboard; nicer y-axis ticks
-4. Then mark the project complete and start `langgraph-research-agent/`
+1. Scaffold `langgraph-research-agent/`: Python 3.13, LangGraph `StateGraph` with planner →
+   researcher(s) → writer → critic nodes, typed state, a fake LLM + fake search tool so tests
+   and CI run offline (same approach as rag-chatbot's offline mode)
+2. Tools: web search behind an interface (Tavily/DuckDuckGo adapters), fetch + chunk pages,
+   citations carried through state; a max-iterations guard on the critic loop
+3. FastAPI endpoint streaming node events over SSE; CLI; README with the graph diagram
+4. Later: checkpointing (SQLite), human-in-the-loop approval of the plan, React/Angular UI
 
 ## Run history
+
+### 2026-12-20 — react-lambda-dashboard: dimension filters, producer client, auto-refresh, OIDC deploy
+- Issues: #37 (dimension filters + `/dimensions`), #38 (`metrics_client` producer), #39 (picker, auto-refresh, ticks), #40 (OIDC deploy)
+- PR #41 (backend + producer): `dimension=key:value[,…]` on summary/series as a DynamoDB
+  `FilterExpression` (values may contain `:`; malformed/conflicting/too many → 400),
+  `GET /metrics/{name}/dimensions` (projected read, 100 values per key, `truncated` keys),
+  new SAM route, dev server joins repeated query params like HTTP API, sample events.
+  New `producer/metrics_client`: botocore SigV4 (`execute-api`, re-signed per attempt),
+  batches ≤ 500, capped full-jitter retries on 429/5xx/connection errors honouring
+  `Retry-After`, no retry on 4xx, unsent events kept buffered; CLI; producer IAM policy;
+  CI. Backend 109 tests (was 84), producer 37. Verified signed and unsigned sends against the dev server.
+- PR #42 (frontend + deploy): 1-2-5 axis ticks, client `dimensions()` + filter, `?dim=` URL
+  state cleared on metric change, region picker (hidden if `/dimensions` fails), `?live=1`
+  auto-refresh that never overlaps loads and pauses in hidden tabs. 68 tests (was 47).
+  Chromium check: 7-day orders 1,257 = eu-west-1 630 + us-east-1 627. `deploy/frontend-hosting.yaml`
+  (private S3 + CloudFront OAC, CSP without inline code — built `dist/` checked under it, no
+  violations), `deploy/github-oidc-role.yaml` (trusts one GitHub environment only, scoped to
+  `metrics-dashboard-*`, PassRole only to Lambda), `dashboard-deploy.yml` (template checks on
+  PRs; deploy + smoke test unsigned 403 / signed ingest / deep link on main when configured),
+  DEPLOY.md. 19 template/workflow checks; cfn-lint and actionlint clean. cfn-lint caught an
+  invalid `apigateway:TagResource` action in the role policy.
+- OPEN_SOURCE_IDEAS.md refreshed: notify-proxy #88 added; fds #379 and open-wearables #2176 re-checked; template #2547 moved to "previously listed"
 
 ### 2026-12-19 — react-lambda-dashboard: metrics API + React dashboard
 - Issues: #30 (model + DynamoDB repository), #31 (Lambda handlers), #32 (SAM template), #33 (React app), #34 (CI + READMEs)
