@@ -90,6 +90,9 @@ class Nodes:
     # ------------------------------------------------------------------ critic
     def critic(self, state: ResearchState) -> dict:
         draft, sources = state.get("draft", ""), state.get("sources", [])
+        if not sources:
+            # Rewriting can't add evidence; stop instead of spending revisions.
+            return {"critique": Critique(approved=False, feedback="No sources were found for this question.")}
         issues = check_citations(draft, len(sources))
         if issues:
             # Mechanical problems are fixed by the writer; no need to spend an LLM call.
@@ -111,7 +114,11 @@ class Nodes:
 
     def route_after_critic(self, state: ResearchState):
         critique = state["critique"]
-        if critique.approved or state.get("revision", 0) > self.settings.max_revisions:
+        if (
+            critique.approved
+            or not state.get("sources")
+            or state.get("revision", 0) > self.settings.max_revisions
+        ):
             return "finalize"
         if critique.follow_up_queries:
             already = len(state["subquestions"]) - len(critique.follow_up_queries)
@@ -146,8 +153,6 @@ def check_citations(draft: str, source_count: int) -> list[str]:
     """Mechanical checks the critic runs before asking the LLM anything."""
     if not draft.strip():
         return ["The draft is empty."]
-    if source_count == 0:
-        return []  # nothing to cite; the "no sources found" answer is allowed through
     issues = []
     unknown = sorted(n for n in cited_numbers(draft) if not 1 <= n <= source_count)
     if unknown:

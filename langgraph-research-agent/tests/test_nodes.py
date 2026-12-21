@@ -81,7 +81,6 @@ def test_check_citations():
     issues = check_citations(f"{LONG} [1][4].\n\n{LONG}.\n\n{LONG} [0].", 3)
     assert issues[0] == "Citations [0], [4] don't match any source (valid: [1]–[3])."
     assert issues[1].startswith("1 paragraph(s) have no citation")
-    assert check_citations(f"{LONG}.", 0) == []
     assert cited_numbers("a [2] b [10][2]") == {2, 10}
 
 
@@ -112,12 +111,13 @@ def test_critic_keeps_only_new_follow_up_queries():
 
 def test_route_after_critic():
     n = nodes(max_revisions=2)
-    base = {"question": "q", "subquestions": ["a", "b"]}
+    base = {"question": "q", "subquestions": ["a", "b"], "sources": three_sources()}
     assert n.route_after_critic({**base, "revision": 1, "critique": Critique(approved=True)}) == "finalize"
     assert n.route_after_critic({**base, "revision": 1, "critique": Critique(approved=False)}) == "writer"
     # max_revisions=2 allows the first draft plus two rewrites
     assert n.route_after_critic({**base, "revision": 2, "critique": Critique(approved=False)}) == "writer"
     assert n.route_after_critic({**base, "revision": 3, "critique": Critique(approved=False)}) == "finalize"
+    assert n.route_after_critic({"question": "q", "revision": 1, "critique": Critique(approved=False)}) == "finalize"
     sends = n.route_after_critic({**base, "revision": 1, "critique": Critique(approved=False, follow_up_queries=["b"])})
     assert [(s.arg["query"], s.arg["query_index"]) for s in sends] == [("b", 1)]
 
