@@ -42,8 +42,9 @@ Things worth knowing:
   re-checked on every redirect hop (no `localhost`, `169.254.169.254` or private ranges). Pages are
   capped at 2 MB, stripped to text, chunked on sentence boundaries and only the two chunks most
   relevant to the query are kept. Footnote markers like `[12]` are removed so a copied Wikipedia
-  sentence can't introduce citations to sources that don't exist. The model is told to use sources
-  only as evidence; as with any web-reading agent, prompt injection is still a risk.
+  sentence can't introduce citations to sources that don't exist. Every prompt that
+  includes source text tells the model it is untrusted data, not instructions; as with any
+  web-reading agent, prompt injection is still a risk.
 - **Search providers retry politely.** 429/5xx and connection errors are retried up to three times
   with capped backoff, honouring `Retry-After`. Bad API keys are not retried.
 
@@ -148,7 +149,7 @@ research_agent/
 python -m pytest -q
 ```
 
-110 tests, all offline: HTTP adapters use `httpx.MockTransport`, graph tests use a scripted
+111 tests, all offline: HTTP adapters use `httpx.MockTransport`, graph tests use a scripted
 LLM to cover approval, rewrites, broken citations, follow-up research, the revision guard and
 search outages. CI runs them on Python 3.11–3.13 (`.github/workflows/research-agent.yml`).
 
