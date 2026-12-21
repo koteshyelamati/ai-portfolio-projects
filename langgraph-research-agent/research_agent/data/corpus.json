@@ -1,0 +1,52 @@
+[
+  {
+    "url": "https://offline.example/langgraph",
+    "title": "LangGraph overview",
+    "content": "LangGraph is a library for building stateful, multi-actor applications with LLMs as graphs. Nodes are functions that read and update a shared, typed state, and edges decide which node runs next. Conditional edges let a graph loop, for example a critic sending a draft back to a writer. The Send API fans work out to several copies of a node in parallel, and reducers merge their updates into the state. Checkpointers persist state between steps, which enables human-in-the-loop approval and resuming a run after a failure."
+  },
+  {
+    "url": "https://offline.example/langchain-agents",
+    "title": "LangChain agents",
+    "content": "LangChain provides chat model integrations, prompt templates, retrievers and tools behind common interfaces. A classic LangChain agent runs a loop in which the model picks a tool, observes the result and decides again. That loop is flexible but hard to constrain: the control flow lives inside the model's choices. LangGraph was introduced so developers can make that control flow explicit as a graph while still using LangChain components inside the nodes."
+  },
+  {
+    "url": "https://offline.example/crewai",
+    "title": "CrewAI multi-agent framework",
+    "content": "CrewAI organizes agents as a crew of roles such as researcher and writer that collaborate on tasks. It favours a high-level, role-based configuration over explicit graphs. Compared with LangGraph, CrewAI is quicker to set up for common patterns but gives less fine-grained control over state, branching and persistence."
+  },
+  {
+    "url": "https://offline.example/rag",
+    "title": "Retrieval-augmented generation",
+    "content": "Retrieval-augmented generation (RAG) retrieves relevant documents and passes them to the model with the question, so answers are grounded in sources the model was not trained on. A typical pipeline splits documents into chunks, embeds them, stores the vectors and retrieves the closest chunks at query time. Citations let readers check each claim against its source. RAG quality depends heavily on chunking, retrieval relevance and on instructing the model to answer only from the context."
+  },
+  {
+    "url": "https://offline.example/vector-databases",
+    "title": "Vector databases",
+    "content": "Vector databases store embeddings and answer nearest-neighbour queries, usually with approximate indexes such as HNSW. Popular options include pgvector for PostgreSQL, OpenSearch, Pinecone and Chroma. Choosing one involves trade-offs between latency, recall, cost, filtering support and operational burden."
+  },
+  {
+    "url": "https://offline.example/multi-agent-limitations",
+    "title": "Limitations of multi-agent LLM systems",
+    "content": "Multi-agent LLM systems multiply model calls, so latency and cost grow with every planner, researcher and critic step. Agents can loop without converging unless the graph caps the number of revisions. Errors compound when one agent trusts another's unverified output, which is why grounding answers in cited sources and checking citations mechanically matters. Evaluation is harder than for a single prompt because behaviour depends on the whole trajectory."
+  },
+  {
+    "url": "https://offline.example/sse",
+    "title": "Server-Sent Events",
+    "content": "Server-Sent Events (SSE) stream text events from a server to a client over a single long-lived HTTP response with the text/event-stream content type. Each event has optional event and id fields and one or more data lines, and ends with a blank line. SSE is simpler than WebSockets for one-way progress updates, such as streaming the steps of an agent run to a browser."
+  },
+  {
+    "url": "https://offline.example/fastapi",
+    "title": "FastAPI",
+    "content": "FastAPI is a Python web framework built on Starlette and Pydantic. Request and response models are validated from type hints, and OpenAPI documentation is generated automatically. StreamingResponse can send Server-Sent Events, and dependency overrides make endpoints easy to test with a fake backend."
+  },
+  {
+    "url": "https://offline.example/aws-lambda",
+    "title": "AWS Lambda",
+    "content": "AWS Lambda runs functions in response to events without managing servers and bills per request and duration. Functions have a maximum timeout of 15 minutes, which matters for long agent runs. Long research jobs are often better on containers such as ECS Fargate or App Runner, or split into steps orchestrated by Step Functions."
+  },
+  {
+    "url": "https://offline.example/prompt-injection",
+    "title": "Prompt injection",
+    "content": "Prompt injection happens when untrusted text, such as a fetched web page, contains instructions that the model follows. Research agents that read the web are exposed because search results are attacker-controlled. Mitigations include treating retrieved content strictly as data, limiting what tools an agent can call, and keeping a human approval step before actions with side effects."
+  }
+]
