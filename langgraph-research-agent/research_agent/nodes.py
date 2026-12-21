@@ -12,7 +12,7 @@ from .config import Settings
 from .fetch import PageFetcher, best_chunks
 from .llm import LLM
 from .search import SearchError, SearchProvider
-from .state import Finding, ResearchState, ResearchTask, Source
+from .state import Critique, Finding, ResearchState, ResearchTask, Source
 
 log = logging.getLogger(__name__)
 
@@ -77,3 +77,89 @@ class Nodes:
             query_index=index, query=query, summary=summary, source_urls=[s.url for s in sources]
         )
         return {"sources": sources, "findings": [finding]}
+
+    # ------------------------------------------------------------------ writer
+    def writer(self, state: ResearchState) -> dict:
+        critique = state.get("critique")
+        feedback = critique.feedback if critique and not critique.approved else ""
+        draft = self.llm.write(
+            state["question"], state.get("findings", []), state.get("sources", []), feedback
+        )
+        return {"draft": draft.strip(), "revision": state.get("revision", 0) + 1}
+
+    # ------------------------------------------------------------------ critic
+    def critic(self, state: ResearchState) -> dict:
+        draft, sources = state.get("draft", ""), state.get("sources", [])
+        issues = check_citations(draft, len(sources))
+        if issues:
+            # Mechanical problems are fixed by the writer; no need to spend an LLM call.
+            critique = Critique(approved=False, feedback=" ".join(issues), issues=issues)
+            return {"critique": critique}
+        critique = self.llm.review(state["question"], draft, sources)
+        searched = {q.lower() for q in state.get("subquestions", [])}
+        follow_ups = []
+        for q in critique.follow_up_queries:
+            q = " ".join(q.split())[:300]
+            if q and q.lower() not in searched:
+                searched.add(q.lower())
+                follow_ups.append(q)
+        critique = critique.model_copy(update={"follow_up_queries": follow_ups})
+        update: dict = {"critique": critique}
+        if not critique.approved and follow_ups:
+            update["subquestions"] = [*state.get("subquestions", []), *follow_ups]
+        return update
+
+    def route_after_critic(self, state: ResearchState):
+        critique = state["critique"]
+        if critique.approved or state.get("revision", 0) > self.settings.max_revisions:
+            return "finalize"
+        if critique.follow_up_queries:
+            already = len(state["subquestions"]) - len(critique.follow_up_queries)
+            return self.fan_out(state, start=already)
+        return "writer"
+
+    # ---------------------------------------------------------------- finalize
+    def finalize(self, state: ResearchState) -> dict:
+        draft, sources = state.get("draft", ""), state.get("sources", [])
+        cited = cited_numbers(draft)
+        lines = [draft]
+        critique = state.get("critique")
+        if critique and not critique.approved:
+            lines.append(
+                f"_Note: the reviewer was not satisfied after {state.get('revision', 0)} draft(s): "
+                f"{critique.feedback or 'no details'}_"
+            )
+        listed = [(i, s) for i, s in enumerate(sources, start=1) if i in cited]
+        if listed:
+            lines.append("## Sources\n\n" + "\n".join(f"[{i}] {s.title} — {s.url}" for i, s in listed))
+        return {"report": "\n\n".join(lines)}
+
+
+_CITATION = re.compile(r"\[(\d+)\]")
+
+
+def cited_numbers(text: str) -> set[int]:
+    return {int(n) for n in _CITATION.findall(text)}
+
+
+def check_citations(draft: str, source_count: int) -> list[str]:
+    """Mechanical checks the critic runs before asking the LLM anything."""
+    if not draft.strip():
+        return ["The draft is empty."]
+    if source_count == 0:
+        return []  # nothing to cite; the "no sources found" answer is allowed through
+    issues = []
+    unknown = sorted(n for n in cited_numbers(draft) if not 1 <= n <= source_count)
+    if unknown:
+        listed = ", ".join(f"[{n}]" for n in unknown)
+        issues.append(f"Citations {listed} don't match any source (valid: [1]–[{source_count}]).")
+    uncited = 0
+    for paragraph in re.split(r"\n\s*\n", draft):
+        text = paragraph.strip()
+        if not text or text.startswith("#") or len(text.split()) < 8:
+            continue  # headings and short lines don't need citations
+        if not _CITATION.search(text):
+            uncited += 1
+    if uncited:
+        issues.append(f"{uncited} paragraph(s) have no citation; cite every claim with [n].")
+    return issues
