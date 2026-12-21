@@ -49,13 +49,23 @@ _LEADING = re.compile(
 )
 
 
+_FRAMING = re.compile(
+    r"^(the\s+)?((main|key|biggest)\s+)?(limitations|benefits|advantages|disadvantages|pros and cons|"
+    r"risks|trade-offs|tradeoffs|differences|difference)\s+(of|between|in)\s+|^(the|a|an)\s+",
+    re.IGNORECASE,
+)
+_TRAILING = re.compile(r"\s+(work|mean|do)$", re.IGNORECASE)
+
+
 def _topic(question: str) -> str:
+    """The subject of a question: "What are the limitations of RAG?" → "RAG"."""
     topic = question.strip().rstrip("?.! ")
     while True:
-        stripped = _LEADING.sub("", topic, count=1)
+        stripped = _FRAMING.sub("", _LEADING.sub("", topic, count=1), count=1)
         if stripped == topic:
             break
         topic = stripped
+    topic = _TRAILING.sub("", topic)
     return topic or question.strip()
 
 
@@ -66,10 +76,18 @@ class OfflineLLM:
         topic = _topic(question)
         candidates = [question.strip()]
         # A question that names several things gets one sub-question per thing.
-        parts = [p.strip() for p in re.split(r",|\band\b|\bvs\.?\b|\bversus\b", topic) if p.strip()]
+        parts = [
+            p.strip()
+            for p in re.split(r",|\band\b|\bvs\.?(?=\s)|\bversus\b|\bcompared?\s+(?:to|with)\b", topic)
+            if p.strip()
+        ]
         if len(parts) > 1:
             candidates += [f"What is {p}?" for p in parts]
-        candidates += [f"How does {topic} work?", f"What are the limitations of {topic}?"]
+        candidates += [
+            f"How does {topic} work?",
+            f"What are the limitations of {topic}?",
+            f"What are common use cases for {topic}?",
+        ]
         unique: list[str] = []
         for c in candidates:
             if c.lower() not in {u.lower() for u in unique}:
@@ -94,13 +112,21 @@ class OfflineLLM:
         feedback: str = "",
     ) -> str:
         numbers = number_sources(sources)
+        by_url = {s.url: s for s in sources}
+        used: set[str] = set()
         paragraphs = []
         for finding in sorted(findings, key=lambda f: f.query_index):
-            cited = sorted({numbers[u] for u in finding.source_urls if u in numbers})
-            if not cited:
+            candidates = [by_url[u] for u in finding.source_urls if u in by_url]
+            fresh = [s for s in sentences(finding.summary) if s not in used]
+            # Cite only the sources each sentence was actually taken from.
+            cited = sorted(
+                {numbers[src.url] for sentence in fresh for src in candidates if sentence in " ".join(src.content.split())}
+            )
+            if not fresh or not cited:
                 continue
+            used.update(fresh)
             refs = "".join(f"[{n}]" for n in cited)
-            paragraphs.append(f"**{finding.query}** {finding.summary} {refs}")
+            paragraphs.append(f"**{finding.query}** {' '.join(fresh)} {refs}")
         if not paragraphs:
             return "I could not find sources to answer this question."
         return "\n\n".join(paragraphs)
