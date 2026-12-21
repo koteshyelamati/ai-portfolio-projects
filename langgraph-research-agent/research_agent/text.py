@@ -31,3 +31,16 @@ def overlap_score(query_terms: list[str] | set[str], text: str) -> float:
 
 def sentences(text: str) -> list[str]:
     return [s.strip() for s in _SENTENCE.split(" ".join(text.split())) if s.strip()]
+
+
+_FOOTNOTE = re.compile(r"\[(?:\d+|[a-z]|note \d+|citation needed|clarification needed|when\?|who\?)\]", re.IGNORECASE)
+
+
+def strip_footnotes(text: str) -> str:
+    """Remove page footnote markers like ``[12]`` or ``[citation needed]``.
+
+    Fetched pages (Wikipedia especially) are full of them, and they look exactly
+    like the agent's own ``[n]`` citations, so a draft copying a sentence would
+    cite sources that don't exist.
+    """
+    return re.sub(r"[ \t]{2,}", " ", _FOOTNOTE.sub("", text))

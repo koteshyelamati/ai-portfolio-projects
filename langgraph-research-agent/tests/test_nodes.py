@@ -41,6 +41,12 @@ def test_researcher_returns_sources_and_finding():
     assert "RAG retrieves documents." in finding.summary
 
 
+def test_researcher_strips_page_footnotes_so_they_cant_pose_as_citations():
+    search = FakeSearch({"rag": [SearchResult("https://a", "A", "RAG grounds answers.[4][5] It cites sources.[citation needed]")]})
+    out = nodes(search=search).researcher({"question": "q", "query": "rag", "query_index": 0})
+    assert out["sources"][0].content == "RAG grounds answers. It cites sources."
+
+
 def test_researcher_turns_search_errors_into_a_finding():
     out = nodes(search=FakeSearch(fail={"q"})).researcher({"question": "q", "query": "q", "query_index": 0})
     assert "sources" not in out

@@ -12,6 +12,7 @@ from .config import Settings
 from .fetch import PageFetcher, best_chunks
 from .llm import LLM
 from .search import SearchError, SearchProvider
+from .text import strip_footnotes
 from .state import Critique, Finding, ResearchState, ResearchTask, Source
 
 log = logging.getLogger(__name__)
@@ -67,7 +68,7 @@ class Nodes:
                 Source(
                     url=result.url,
                     title=result.title,
-                    content=content[:MAX_SOURCE_CHARS],
+                    content=strip_footnotes(content)[:MAX_SOURCE_CHARS],
                     query_index=index,
                     rank=rank,
                 )
