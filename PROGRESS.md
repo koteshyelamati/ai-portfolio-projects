@@ -35,7 +35,7 @@ until `DASHBOARD_DEPLOY_ROLE_ARN` is set (see `react-lambda-dashboard/deploy/DEP
   follow-up searches, revision guard, stop when there are no sources) → finalize; CI on 3.11–3.13.
   81 tests. A hand run of the offline graph caught repeated sentences, over-citation and awkward
   "limitations of …"/"compare to" sub-questions — fixed.
-- PR (API/CLI): service layer, FastAPI `/health`, `/research`, `/research/stream` (SSE `node`
+- PR #49 (API + CLI): service layer, FastAPI `/health`, `/research`, `/research/stream` (SSE `node`
   events → `done`/`error`, hidden internal errors), CLI with `--stream`/`--json`/exit codes,
   README with Mermaid diagram. Live Wikipedia runs found two real bugs: parallel researchers got
   HTTP 429 → retries with capped backoff honouring `Retry-After`; fetched Wikipedia text carried
