@@ -72,6 +72,11 @@ def test_failures_exit_1_without_a_traceback():
     assert err.strip() == "research failed: RuntimeError: search backend down"
 
 
+def test_describe_search_failures():
+    event = {"node": "researcher", "query": "q", "query_index": 0, "sources": [], "summary": "Search failed: HTTP 429"}
+    assert describe(event) == "research [0] 'q': Search failed: HTTP 429"
+
+
 def test_describe_follow_up_searches():
     text = describe({"node": "critic", "approved": False, "feedback": "gap", "follow_up_queries": ["x"]})
     assert text == "review: changes requested — gap; searching ['x']"

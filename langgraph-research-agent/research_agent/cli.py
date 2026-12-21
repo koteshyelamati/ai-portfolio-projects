@@ -29,6 +29,8 @@ def describe(event: dict) -> str:
     if node == "planner":
         return "plan: " + " | ".join(event["subquestions"])
     if node == "researcher":
+        if not event["sources"] and event.get("summary", "").startswith("Search failed"):
+            return f"research [{event['query_index']}] {event['query']!r}: {event['summary']}"
         return f"research [{event['query_index']}] {event['query']!r}: {len(event['sources'])} source(s)"
     if node == "writer":
         return f"draft {event['revision']} written ({len(event['draft'].split())} words)"
