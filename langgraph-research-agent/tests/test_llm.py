@@ -2,9 +2,9 @@ import pytest
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 
 from research_agent.config import Settings
-from research_agent.llm import ChatModelLLM, OfflineLLM, build_llm, number_sources, parse_json
+from research_agent.llm import REVIEW_PROMPT, SUMMARIZE_PROMPT, UNTRUSTED, WRITE_PROMPT, ChatModelLLM, OfflineLLM, build_llm, number_sources, parse_json
 from research_agent.state import Finding, Source
-from research_agent.text import keywords, overlap_score, sentences
+from research_agent.text import keywords, overlap_score, sentences, strip_footnotes
 
 
 def src(url, content="LangGraph builds stateful agents as graphs.", title="T"):
@@ -115,3 +115,17 @@ def test_chat_model_adapter_summarize_without_sources_skips_the_model():
 
 def test_build_llm_defaults_to_offline():
     assert isinstance(build_llm(Settings()), OfflineLLM)
+
+
+def test_strip_footnotes():
+    text = "LangChain is a framework.[1][23] It is popular[citation needed] [a] today [note 2]."
+    assert strip_footnotes(text) == "LangChain is a framework. It is popular today ."
+    assert strip_footnotes("see list [x] item") == "see list item"  # single letters are footnotes too
+
+
+def test_every_prompt_that_sees_sources_marks_them_untrusted():
+    for prompt in (SUMMARIZE_PROMPT, WRITE_PROMPT, REVIEW_PROMPT):
+        assert UNTRUSTED in prompt
+    # the prompts still format cleanly
+    WRITE_PROMPT.format(question="q", notes="n", sources="s", feedback="")
+    REVIEW_PROMPT.format(question="q", draft="d", sources="s")

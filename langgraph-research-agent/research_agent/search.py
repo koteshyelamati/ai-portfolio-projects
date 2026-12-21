@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from dataclasses import dataclass
 from html import unescape
 from importlib import resources
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Callable, Protocol
 from urllib.parse import quote
 
 import httpx
@@ -60,6 +61,49 @@ _TAG = re.compile(r"<[^>]+>")
 WIKI_SAFE = "()_,:;!*'+-.~/@$"
 
 
+RETRY_STATUSES = {429, 500, 502, 503, 504}
+MAX_RETRY_DELAY = 5.0
+
+
+def _retry_delay(response: httpx.Response | None, attempt: int) -> float:
+    if response is not None:
+        raw = response.headers.get("retry-after", "")
+        try:
+            return min(max(float(raw), 0.0), MAX_RETRY_DELAY)
+        except ValueError:
+            pass  # HTTP-date or missing: fall back to backoff
+    return min(0.5 * 2**attempt, MAX_RETRY_DELAY)
+
+
+def send_with_retry(
+    send: Callable[[], httpx.Response],
+    provider: str,
+    attempts: int = 3,
+    sleep: Callable[[float], None] = time.sleep,
+) -> httpx.Response:
+    """Retry rate limits, 5xx and connection errors with capped backoff.
+
+    Parallel researchers hit the same provider at once, and free APIs such as
+    Wikipedia answer bursts with 429s, so one retry usually rescues the query.
+    """
+    for attempt in range(attempts):
+        last = attempt == attempts - 1
+        try:
+            response = send()
+        except httpx.TransportError as exc:
+            if last:
+                raise SearchError(f"{provider} request failed: {exc.__class__.__name__}") from exc
+            sleep(_retry_delay(None, attempt))
+            continue
+        except httpx.HTTPError as exc:
+            raise SearchError(f"{provider} request failed: {exc.__class__.__name__}") from exc
+        if response.status_code in RETRY_STATUSES and not last:
+            sleep(_retry_delay(response, attempt))
+            continue
+        return response
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
 def _get_json(response: httpx.Response, provider: str) -> dict:
     if response.status_code in (401, 403):
         raise SearchError(f"{provider} rejected the API key (HTTP {response.status_code})")
@@ -79,21 +123,29 @@ def _get_json(response: httpx.Response, provider: str) -> dict:
 class TavilySearch:
     URL = "https://api.tavily.com/search"
 
-    def __init__(self, api_key: str, client: httpx.Client | None = None, timeout: float = 10.0) -> None:
+    def __init__(
+        self,
+        api_key: str,
+        client: httpx.Client | None = None,
+        timeout: float = 10.0,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
         if not api_key:
             raise ValueError("Tavily needs an API key")
         self.api_key = api_key
+        self.sleep = sleep
         self.client = client or httpx.Client(timeout=timeout, headers={"User-Agent": USER_AGENT})
 
     def search(self, query: str, max_results: int) -> list[SearchResult]:
-        try:
-            response = self.client.post(
+        response = send_with_retry(
+            lambda: self.client.post(
                 self.URL,
                 json={"query": query, "max_results": max_results, "search_depth": "basic"},
                 headers={"Authorization": f"Bearer {self.api_key}"},
-            )
-        except httpx.HTTPError as exc:
-            raise SearchError(f"Tavily request failed: {exc.__class__.__name__}") from exc
+            ),
+            "Tavily",
+            sleep=self.sleep,
+        )
         data = _get_json(response, "Tavily")
         results = []
         for item in data.get("results") or []:
@@ -106,10 +158,17 @@ class TavilySearch:
 class WikipediaSearch:
     """MediaWiki full-text search; no API key needed."""
 
-    def __init__(self, client: httpx.Client | None = None, lang: str = "en", timeout: float = 10.0) -> None:
+    def __init__(
+        self,
+        client: httpx.Client | None = None,
+        lang: str = "en",
+        timeout: float = 10.0,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
         if not re.fullmatch(r"[a-z]{2,3}(-[a-z]+)?", lang):
             raise ValueError(f"invalid Wikipedia language code {lang!r}")
         self.base = f"https://{lang}.wikipedia.org"
+        self.sleep = sleep
         self.client = client or httpx.Client(timeout=timeout, headers={"User-Agent": USER_AGENT})
 
     def search(self, query: str, max_results: int) -> list[SearchResult]:
@@ -121,10 +180,9 @@ class WikipediaSearch:
             "format": "json",
             "utf8": 1,
         }
-        try:
-            response = self.client.get(f"{self.base}/w/api.php", params=params)
-        except httpx.HTTPError as exc:
-            raise SearchError(f"Wikipedia request failed: {exc.__class__.__name__}") from exc
+        response = send_with_retry(
+            lambda: self.client.get(f"{self.base}/w/api.php", params=params), "Wikipedia", sleep=self.sleep
+        )
         data = _get_json(response, "Wikipedia")
         if "error" in data:
             raise SearchError(f"Wikipedia error: {data['error'].get('info', 'unknown')}")

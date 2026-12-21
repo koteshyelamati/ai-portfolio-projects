@@ -2,7 +2,8 @@
 
 ## Active project
 
-**langgraph-research-agent** — 🗓 next, not started. Start it in `langgraph-research-agent/`.
+**langgraph-research-agent** — 🚧 in progress (started 2026-12-21). Graph, search, page fetching,
+API (SSE) and CLI are done and tested offline; checkpointing and plan approval are next.
 
 **react-lambda-dashboard** — ✅ complete (2026-12-20). Deploy workflow is in place but skipped
 until `DASHBOARD_DEPLOY_ROLE_ARN` is set (see `react-lambda-dashboard/deploy/DEPLOY.md`).
@@ -11,15 +12,38 @@ until `DASHBOARD_DEPLOY_ROLE_ARN` is set (see `react-lambda-dashboard/deploy/DEP
 
 ## Next steps
 
-1. Scaffold `langgraph-research-agent/`: Python 3.13, LangGraph `StateGraph` with planner →
-   researcher(s) → writer → critic nodes, typed state, a fake LLM + fake search tool so tests
-   and CI run offline (same approach as rag-chatbot's offline mode)
-2. Tools: web search behind an interface (Tavily/DuckDuckGo adapters), fetch + chunk pages,
-   citations carried through state; a max-iterations guard on the critic loop
-3. FastAPI endpoint streaming node events over SSE; CLI; README with the graph diagram
-4. Later: checkpointing (SQLite), human-in-the-loop approval of the plan, React/Angular UI
+1. Checkpointing: `SqliteSaver` (langgraph-checkpoint-sqlite) keyed by a run/thread id;
+   `GET /research/{id}` to fetch a finished or interrupted run, resume after a crash
+2. Human-in-the-loop: `interrupt()` after the planner so a user can edit/approve sub-questions
+   (`POST /research/{id}/plan`), with an opt-out flag for unattended runs
+3. Small evaluation set (questions + expected source URLs) scoring citation precision/recall
+   offline; then a React page on top of `/research/stream`
+4. Live Wikipedia runs from this environment hit HTTP 429 after a few runs (shared egress):
+   consider a per-provider concurrency limit (semaphore) in addition to the retries
+5. After that: `s3-glue-pipeline`
 
 ## Run history
+
+### 2026-12-21 — langgraph-research-agent: graph, search, SSE API and CLI
+- Issues: #43 (scaffold, state, LLM), #44 (search + fetch), #45 (graph), #46 (API + CLI), #47 (CI + docs)
+- PR #48 (core): env settings; typed state with a source reducer that de-dupes by normalised URL
+  and orders by (sub-question, rank) for stable `[n]` numbers across parallel researchers;
+  `LLM` interface with a deterministic offline model and a LangChain chat-model adapter
+  (fence-tolerant JSON); offline corpus / Wikipedia / Tavily search; page fetcher that only reads
+  public addresses (re-checked per redirect hop), HTML → text, sentence chunking; planner →
+  researchers via `Send` → writer → critic (mechanical citation checks before any LLM review,
+  follow-up searches, revision guard, stop when there are no sources) → finalize; CI on 3.11–3.13.
+  81 tests. A hand run of the offline graph caught repeated sentences, over-citation and awkward
+  "limitations of …"/"compare to" sub-questions — fixed.
+- PR #49 (API + CLI): service layer, FastAPI `/health`, `/research`, `/research/stream` (SSE `node`
+  events → `done`/`error`, hidden internal errors), CLI with `--stream`/`--json`/exit codes,
+  README with Mermaid diagram. Live Wikipedia runs found two real bugs: parallel researchers got
+  HTTP 429 → retries with capped backoff honouring `Retry-After`; fetched Wikipedia text carried
+  `[1][2]` footnotes that the critic flagged as citations to non-existent sources → footnotes
+  stripped. Prompts now mark source text as untrusted data. 111 tests. Verified SSE with curl
+  against uvicorn.
+- OPEN_SOURCE_IDEAS.md refreshed: langchain-aws #1620, langgraph #10250 added; fds #379 re-checked;
+  notify-proxy #88 and open-wearables #2176 moved to backups (couldn't re-check today)
 
 ### 2026-12-20 — react-lambda-dashboard: dimension filters, producer client, auto-refresh, OIDC deploy
 - Issues: #37 (dimension filters + `/dimensions`), #38 (`metrics_client` producer), #39 (picker, auto-refresh, ticks), #40 (OIDC deploy)

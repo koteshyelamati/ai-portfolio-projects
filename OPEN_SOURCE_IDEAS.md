@@ -6,16 +6,18 @@ project's CONTRIBUTING guide, before starting.
 
 | Project | Issue | Stack | Why it's a good fit |
 |---|---|---|---|
-| muhkuh2005/notify-proxy | [#88 Admin routes run synchronous DB calls on the event loop](https://github.com/muhkuh2005/notify-proxy/issues/88) | Python, FastAPI, async | Opened ~2026-12-07, no comments or claim shown on 2026-12-20. Same concern as the dashboard's Lambda handlers vs. I/O: move the blocking DB calls off the loop (`def` routes or `run_in_threadpool`), with a test that a slow DB call doesn't stall a concurrent request |
-| ukaea/fds | [#379 Migrations fail when the DB password needs escaping](https://github.com/ukaea/fds/issues/379) | Python, FastAPI, Alembic, PostgreSQL | Opened ~2026-12-08, still no comments or claim on 2026-12-20. The same class of bug hit in the task manager (a secret with special characters breaking a config string): URL-encode the password when building the SQLAlchemy URL (or use `URL.create`), with a test using a password containing `@`, `:` and `%` |
-| the-momentum/open-wearables | [#2176 Set `concurrency` in the I/O Celery worker](https://github.com/the-momentum/open-wearables/issues/2176) | Python, FastAPI, Celery, Docker | Opened ~2026-12-08, still no comments or claim on 2026-12-20. Small config change with an operational angle (like the Lambda/ECS sizing work here): make worker concurrency configurable via env, document a default for I/O-bound tasks, cover the settings parsing with a test |
+| langchain-ai/langchain-aws | [#1620 DynamoDBSaver keeps part of a failed batch](https://github.com/langchain-ai/langchain-aws/issues/1620) | Python, LangGraph checkpointing, AWS DynamoDB | Opened 2026-12-20, no comments on the goodfirstissue.org listing 2026-12-21. Directly combines today's LangGraph work with the dashboard's DynamoDB batch handling: a failed batch write should leave no partial checkpoint (transactional write or cleanup), with a moto test that injects a failure mid-batch |
+| langchain-ai/langgraph | [#10250 Postgres checkpointers drop ancestors in delta history](https://github.com/langchain-ai/langgraph/issues/10250) | Python, LangGraph, PostgreSQL | Opened 2026-12-20, no comments on the listing 2026-12-21. Checkpointing is next on this repo's research-agent roadmap; reproduce with a short graph run, then fix the history query and cover it with a Testcontainers PostgreSQL test (as in the task manager) |
+| ukaea/fds | [#379 Migrations fail when the DB password needs escaping](https://github.com/ukaea/fds/issues/379) | Python, FastAPI, Alembic, PostgreSQL | Opened 2026-12-08; re-checked on GitHub 2026-12-21: still unassigned, no comments or linked PRs. URL-encode the password when building the SQLAlchemy URL (or use `URL.create`), with a test using a password containing `@`, `:` and `%` |
 
-_Last reviewed: 2026-12-20 via the goodfirstissue.org FastAPI "good first issue" listing (open, no claim shown). Confirm on GitHub before starting._
+_Last reviewed: 2026-12-21 via the goodfirstissue.org langchain-ai listing (titles shortened there) and GitHub for fds #379. Confirm on GitHub and read each project's CONTRIBUTING guide before starting._
 
 ## Previously listed
 
 | Issue | Note |
 |---|---|
+| muhkuh2005/notify-proxy #88 | Unclaimed on 2026-12-20; couldn't be re-checked on 2026-12-21 (fetch limit), still a good FastAPI backup |
+| the-momentum/open-wearables #2176 | Unclaimed on 2026-12-20; couldn't be re-checked on 2026-12-21 (fetch limit), backup |
 | fastapi/full-stack-fastapi-template #2547 | No longer in the goodfirstissue.org listing on 2026-12-20 and couldn't be re-checked on GitHub; confirm before picking up |
 | UKGovernmentBEIS/inspect_ai #7044 | Still listed unclaimed on 2026-12-20 but labelled `deferred`; kept as a backup |
 | testcontainers/testcontainers-java #9530 | Maintainer wants a non-breaking proposal first; kept as a backup (not re-checked 2026-12-19) |

@@ -17,6 +17,9 @@ def client(handler):
     return httpx.Client(transport=httpx.MockTransport(handler))
 
 
+NO_SLEEP = lambda seconds: None  # noqa: E731
+
+
 def test_tavily_sends_key_and_parses_results():
     seen = {}
 
@@ -34,7 +37,7 @@ def test_tavily_sends_key_and_parses_results():
             },
         )
 
-    results = TavilySearch("tvly-key", client=client(handler)).search("langgraph", 3)
+    results = TavilySearch("tvly-key", client=client(handler), sleep=NO_SLEEP).search("langgraph", 3)
     assert seen["auth"] == "Bearer tvly-key"
     assert seen["body"] == {"query": "langgraph", "max_results": 3, "search_depth": "basic"}
     assert [(r.url, r.title) for r in results] == [("https://a.com", "A"), ("https://b.com", "https://b.com")]
@@ -44,7 +47,7 @@ def test_tavily_sends_key_and_parses_results():
     "status,message", [(401, "rejected the API key"), (429, "rate limit"), (500, "HTTP 500")]
 )
 def test_tavily_maps_http_errors(status, message):
-    search = TavilySearch("k", client=client(lambda r: httpx.Response(status)))
+    search = TavilySearch("k", client=client(lambda r: httpx.Response(status)), sleep=NO_SLEEP)
     with pytest.raises(SearchError, match=message):
         search.search("q", 3)
 
@@ -54,7 +57,7 @@ def test_tavily_network_errors_become_search_errors():
         raise httpx.ConnectTimeout("slow", request=request)
 
     with pytest.raises(SearchError, match="ConnectTimeout"):
-        TavilySearch("k", client=client(handler)).search("q", 3)
+        TavilySearch("k", client=client(handler), sleep=NO_SLEEP).search("q", 3)
 
 
 def test_tavily_rejects_non_json():
@@ -85,7 +88,7 @@ def test_wikipedia_builds_urls_and_strips_snippet_html():
             },
         )
 
-    results = WikipediaSearch(client=client(handler)).search("rag", 4)
+    results = WikipediaSearch(client=client(handler), sleep=NO_SLEEP).search("rag", 4)
     assert seen["params"]["srsearch"] == "rag"
     assert seen["params"]["srlimit"] == "4"
     assert results[0].url == "https://en.wikipedia.org/wiki/Retrieval-augmented_generation"
@@ -108,3 +111,42 @@ def test_build_search_picks_provider():
     assert isinstance(build_search(Settings()), OfflineSearch)
     assert isinstance(build_search(Settings(search_provider="wikipedia")), WikipediaSearch)
     assert isinstance(build_search(Settings(search_provider="tavily", tavily_api_key="k")), TavilySearch)
+
+
+def test_rate_limits_are_retried_honouring_retry_after():
+    calls, sleeps = [], []
+
+    def handler(request):
+        calls.append(1)
+        if len(calls) == 1:
+            return httpx.Response(429, headers={"retry-after": "2"})
+        if len(calls) == 2:
+            return httpx.Response(503, headers={"retry-after": "120"})  # capped
+        return httpx.Response(200, json={"query": {"search": [{"title": "RAG", "snippet": "x"}]}})
+
+    results = WikipediaSearch(client=client(handler), sleep=sleeps.append).search("rag", 1)
+    assert len(results) == 1
+    assert sleeps == [2.0, 5.0]
+
+
+def test_connection_errors_are_retried_then_reported():
+    sleeps = []
+
+    def handler(request):
+        raise httpx.ConnectError("refused", request=request)
+
+    with pytest.raises(SearchError, match="Tavily request failed: ConnectError"):
+        TavilySearch("k", client=client(handler), sleep=sleeps.append).search("q", 1)
+    assert sleeps == [0.5, 1.0]  # exponential backoff, three attempts
+
+
+def test_auth_errors_are_not_retried():
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(401)
+
+    with pytest.raises(SearchError, match="rejected the API key"):
+        TavilySearch("k", client=client(handler), sleep=NO_SLEEP).search("q", 1)
+    assert len(calls) == 1
