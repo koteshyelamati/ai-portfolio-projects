@@ -1,0 +1,7 @@
+langgraph>=0.6
+langchain-core>=0.3
+httpx>=0.27
+fastapi>=0.110
+uvicorn[standard]>=0.29
+# Optional: a real LLM when RESEARCH_LLM=openai
+# langchain-openai>=0.2
