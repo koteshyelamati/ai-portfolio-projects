@@ -14,6 +14,7 @@ ENV_VARS = [
     "RESEARCH_FETCH_PAGES",
     "RESEARCH_CHECKPOINT_DB",
     "RESEARCH_REVIEW_PLAN",
+    "RESEARCH_SEARCH_CONCURRENCY",
 ]
 
 
@@ -88,3 +89,13 @@ def test_blank_checkpoint_db_means_in_memory(monkeypatch):
     assert Settings.from_env().checkpoint_db is None
     with pytest.raises(ValueError, match="checkpoint_db"):
         Settings(checkpoint_db=" ")
+
+
+def test_search_concurrency(monkeypatch):
+    assert Settings.from_env().search_concurrency == 2
+    monkeypatch.setenv("RESEARCH_SEARCH_CONCURRENCY", "4")
+    assert Settings.from_env().search_concurrency == 4
+    for bad in ("0", "9"):
+        monkeypatch.setenv("RESEARCH_SEARCH_CONCURRENCY", bad)
+        with pytest.raises(ValueError, match="search_concurrency"):
+            Settings.from_env()

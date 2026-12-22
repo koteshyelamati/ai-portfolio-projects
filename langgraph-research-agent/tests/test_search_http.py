@@ -109,8 +109,8 @@ def test_wikipedia_api_error_and_language_validation():
 
 def test_build_search_picks_provider():
     assert isinstance(build_search(Settings()), OfflineSearch)
-    assert isinstance(build_search(Settings(search_provider="wikipedia")), WikipediaSearch)
-    assert isinstance(build_search(Settings(search_provider="tavily", tavily_api_key="k")), TavilySearch)
+    assert isinstance(build_search(Settings(search_provider="wikipedia")).inner, WikipediaSearch)
+    assert isinstance(build_search(Settings(search_provider="tavily", tavily_api_key="k")).inner, TavilySearch)
 
 
 def test_rate_limits_are_retried_honouring_retry_after():

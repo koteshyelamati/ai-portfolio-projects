@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 from dataclasses import dataclass
 from html import unescape
@@ -197,9 +198,32 @@ class WikipediaSearch:
         return results[:max_results]
 
 
+class ConcurrencyLimitedSearch:
+    """Let at most ``max_concurrent`` searches reach the provider at once.
+
+    LangGraph runs parallel researchers in a thread pool, so N sub-questions
+    become N simultaneous requests. Free APIs answer that burst with 429s; the
+    slot is held through retries too, so backing off doesn't let others pile in.
+    One instance is shared by every run in the process.
+    """
+
+    def __init__(self, inner: SearchProvider, max_concurrent: int) -> None:
+        if max_concurrent < 1:
+            raise ValueError("max_concurrent must be at least 1")
+        self.inner = inner
+        self.max_concurrent = max_concurrent
+        self._slots = threading.BoundedSemaphore(max_concurrent)
+
+    def search(self, query: str, max_results: int) -> list[SearchResult]:
+        with self._slots:
+            return self.inner.search(query, max_results)
+
+
 def build_search(settings: "Settings") -> SearchProvider:
     if settings.search_provider == "tavily":
-        return TavilySearch(settings.tavily_api_key or "", timeout=settings.http_timeout)
-    if settings.search_provider == "wikipedia":
-        return WikipediaSearch(timeout=settings.http_timeout)
-    return OfflineSearch()
+        provider: SearchProvider = TavilySearch(settings.tavily_api_key or "", timeout=settings.http_timeout)
+    elif settings.search_provider == "wikipedia":
+        provider = WikipediaSearch(timeout=settings.http_timeout)
+    else:
+        return OfflineSearch()  # in-process, nothing to protect
+    return ConcurrencyLimitedSearch(provider, settings.search_concurrency)

@@ -43,6 +43,7 @@ class Settings:
     max_revisions: int = 2
     fetch_pages: bool = False
     http_timeout: float = 10.0
+    search_concurrency: int = 2  # searches in flight at once per process, across parallel researchers
     checkpoint_db: str | None = None  # SQLite file for run checkpoints; in-memory when None
     review_plan: bool = False  # default for runs that don't say whether to pause for plan review
 
@@ -59,6 +60,8 @@ class Settings:
             raise ValueError("results_per_query must be between 1 and 10")
         if not 0 <= self.max_revisions <= 5:
             raise ValueError("max_revisions must be between 0 and 5")
+        if not 1 <= self.search_concurrency <= 8:
+            raise ValueError("search_concurrency must be between 1 and 8")
         if self.http_timeout <= 0:
             raise ValueError("http_timeout must be positive")
         if self.checkpoint_db is not None and not self.checkpoint_db.strip():
@@ -80,6 +83,7 @@ class Settings:
             results_per_query=_int_env("RESEARCH_RESULTS_PER_QUERY", 3),
             max_revisions=_int_env("RESEARCH_MAX_REVISIONS", 2),
             fetch_pages=_bool_env("RESEARCH_FETCH_PAGES", False),
+            search_concurrency=_int_env("RESEARCH_SEARCH_CONCURRENCY", 2),
             checkpoint_db=(os.getenv("RESEARCH_CHECKPOINT_DB") or "").strip() or None,
             review_plan=_bool_env("RESEARCH_REVIEW_PLAN", False),
         )
