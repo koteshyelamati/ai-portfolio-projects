@@ -43,7 +43,8 @@ Things worth knowing:
   source whichever researcher returned first.
 - **The loop always ends.** `RESEARCH_MAX_REVISIONS=2` allows the first draft plus two rewrites;
   a recursion limit derived from it is a backstop. With no sources at all the run stops after one
-  draft — rewriting can't add evidence.
+  draft — rewriting can't add evidence — and a rewrite that comes back unchanged stops the loop
+  unless the critic asked for new searches.
 - **Fetched pages are untrusted.** Only `http(s)` URLs resolving to public addresses are fetched,
   re-checked on every redirect hop (no `localhost`, `169.254.169.254` or private ranges). Pages are
   capped at 2 MB, stripped to text, chunked on sentence boundaries and only the two chunks most
@@ -59,8 +60,11 @@ Things worth knowing:
   several workers, route a run's requests to one of them. The state's pydantic models are
   registered with the checkpoint serializer, which LangGraph 1.3 requires to read them back
   without warnings.
-- **Search providers retry politely.** 429/5xx and connection errors are retried up to three times
-  with capped backoff, honouring `Retry-After`. Bad API keys are not retried.
+- **Search providers are polite.** At most `RESEARCH_SEARCH_CONCURRENCY` searches (default 2) are
+  in flight per process, however many researchers run in parallel; a slot is held through
+  retries. 429/5xx, connection errors and MediaWiki's HTTP-200 `search-too-busy` replies are
+  retried up to three times with capped backoff, honouring `Retry-After`. Bad API keys are not
+  retried.
 
 ## Run it
 
@@ -173,10 +177,40 @@ are logged server-side.
 | `RESEARCH_RESULTS_PER_QUERY` | `3` | 1–10 |
 | `RESEARCH_MAX_REVISIONS` | `2` | 0–5 rewrites after the first draft |
 | `RESEARCH_FETCH_PAGES` | `false` | Read result pages instead of using snippets |
+| `RESEARCH_SEARCH_CONCURRENCY` | `2` | 1–8 searches in flight at once per process (Wikipedia/Tavily) |
 | `RESEARCH_CHECKPOINT_DB` | _(unset)_ | SQLite file for run checkpoints (created on first use); unset keeps runs in memory: lost on restart, and the API keeps every run until then, so set it for a long-running server |
 | `RESEARCH_REVIEW_PLAN` | `false` | Default for runs that don't set `review_plan`: pause after planning for approval |
 
 Invalid values fail at startup with a message naming the variable. See `.env.example`.
+
+## Evaluation
+
+`evals/questions.json` labels questions with the sources a good answer must cite
+(`expected_urls`) and relevant extras that are fine to cite (`acceptable_urls`).
+
+```bash
+python -m research_agent.evaluate            # table; exit 1 below the thresholds
+python -m research_agent.evaluate --json --min-precision 0.9 --min-recall 0.9
+```
+
+```text
+case                 precision  recall  approved  revisions
+rag-basics                1.00    1.00       yes          1
+langgraph-vs-crewai       1.00    1.00       yes          1
+...
+mean                      1.00    1.00     100%       1.00
+PASS (needs precision >= 0.80, recall >= 0.80, no errors)
+```
+
+Per question, precision is the share of cited sources that are expected or acceptable and recall
+the share of expected sources that were cited; the means are macro averages, and citing nothing
+scores 0. Misses are listed under each row (`missing:` / `unexpected:`). It uses the agent's normal
+settings, so the same command scores a real model, though the labels point at the offline corpus.
+
+The first run scored precision 0.96 and recall 0.94 and pointed at two offline-model bugs: plans
+like "How does vector databases support RAG work?" (so the RAG page was never cited) and a
+summary that cited the LangChain page for "prompt injection" because of the words "prompt
+templates". Both are fixed, and CI now fails if either score drops below 0.95.
 
 ## Layout
 
@@ -193,6 +227,7 @@ research_agent/
   service.py  run lifecycle (start, status, plan decisions, resume) and progress events
   api.py      FastAPI app with SSE
   cli.py      command line
+  evaluate.py citation precision/recall over evals/questions.json
 ```
 
 ## Tests
@@ -201,12 +236,14 @@ research_agent/
 python -m pytest -q
 ```
 
-146 tests, all offline: HTTP adapters use `httpx.MockTransport`, graph tests use a scripted
+166 tests, all offline: HTTP adapters use `httpx.MockTransport`, graph tests use a scripted
 LLM to cover approval, rewrites, broken citations, follow-up research, the revision guard and
 search outages; run tests cover plan review, a run surviving a new SQLite connection, and
-resuming after a mid-run failure without redoing research. CI runs them on Python 3.11–3.13 (`.github/workflows/research-agent.yml`).
+resuming after a mid-run failure without redoing research, and the search concurrency cap. CI
+runs them, plus the citation evaluation, on Python 3.11–3.13 (`.github/workflows/research-agent.yml`).
 
 ## Next
 
-- Run history and a small web UI on top of the SSE endpoint
-- Evaluation set: questions with expected sources, scored on citation precision
+- A React page on top of `/research/stream` with plan review
+- `GET /research` run history from the checkpoint database
+- Evaluation cases for live Wikipedia search, scored on stable article URLs
