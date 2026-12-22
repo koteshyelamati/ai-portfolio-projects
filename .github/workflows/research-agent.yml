@@ -28,3 +28,6 @@ jobs:
           cache-dependency-path: langgraph-research-agent/requirements*.txt
       - run: pip install -r requirements-dev.txt
       - run: python -m pytest -q
+      # Offline answers are deterministic, so hold them to the current scores (1.00/1.00).
+      - name: Citation evaluation (offline)
+        run: python -m research_agent.evaluate --min-precision 0.95 --min-recall 0.95

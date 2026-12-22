@@ -94,10 +94,16 @@ def test_check_citations():
 def test_writer_passes_feedback_only_after_a_rejection():
     llm = ScriptedLLM(drafts=["  first  ", "second"])
     n = nodes(llm)
-    assert n.writer({"question": "q"}) == {"draft": "first", "revision": 1}
+    assert n.writer({"question": "q"}) == {"draft": "first", "revision": 1, "stalled": False}
     n.writer({"question": "q", "revision": 1, "critique": Critique(approved=False, feedback="fix [4]")})
     n.writer({"question": "q", "revision": 2, "critique": Critique(approved=True, feedback="ignored")})
     assert llm.write_calls == ["", "fix [4]", ""]
+
+
+def test_writer_marks_an_unchanged_rewrite_as_stalled():
+    n = nodes(ScriptedLLM(drafts=["same", "same "]))
+    assert n.writer({"question": "q", "draft": "same"})["stalled"] is False  # first draft never stalls
+    assert n.writer({"question": "q", "revision": 1, "draft": "same"})["stalled"] is True
 
 
 def test_critic_skips_the_llm_when_citations_are_broken():

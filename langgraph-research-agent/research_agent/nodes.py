@@ -94,7 +94,12 @@ class Nodes:
         draft = self.llm.write(
             state["question"], state.get("findings", []), state.get("sources", []), feedback
         )
-        return {"draft": draft.strip(), "revision": state.get("revision", 0) + 1}
+        draft = draft.strip()
+        revision = state.get("revision", 0) + 1
+        # The same text again after feedback means rewriting isn't converging
+        # (e.g. nothing relevant was found); the router stops instead of looping.
+        stalled = revision > 1 and draft == state.get("draft", "")
+        return {"draft": draft, "revision": revision, "stalled": stalled}
 
     # ------------------------------------------------------------------ critic
     def critic(self, state: ResearchState) -> dict:
@@ -129,6 +134,8 @@ class Nodes:
             or state.get("revision", 0) > self.settings.max_revisions
         ):
             return "finalize"
+        if state.get("stalled") and not critique.follow_up_queries:
+            return "finalize"  # only new sources could change the next draft
         if critique.follow_up_queries:
             already = len(state["subquestions"]) - len(critique.follow_up_queries)
             return self.fan_out(state, start=already)

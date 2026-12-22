@@ -82,11 +82,36 @@ def test_follow_up_queries_trigger_more_research():
 
 def test_revision_guard_stops_a_critic_that_never_approves():
     settings = Settings(max_revisions=2)
-    llm = ScriptedLLM(plan=["alpha"], reviews=[Critique(approved=False, feedback="never happy")] * 10)
+    drafts = [f"{LONG}, take {i} [1]." for i in range(10)]
+    llm = ScriptedLLM(plan=["alpha"], drafts=drafts, reviews=[Critique(approved=False, feedback="never happy")] * 10)
     result = run(build_graph(llm, corpus_search(), settings), "q", settings)
     assert result["revision"] == 3  # first draft + 2 rewrites
     assert len(llm.write_calls) == 3
     assert "_Note: the reviewer was not satisfied after 3 draft(s): never happy_" in result["report"]
+
+
+def test_an_unchanged_rewrite_stops_the_loop_early():
+    # Nothing relevant found: the writer can only repeat itself, so one rewrite is enough.
+    settings = Settings(max_revisions=4)
+    llm = ScriptedLLM(plan=["alpha"], drafts=["I could not find sources to answer this question."] * 10)
+    result = run(build_graph(llm, corpus_search(), settings), "q", settings)
+    assert result["revision"] == 2
+    assert len(llm.write_calls) == 2
+    assert "_Note: the reviewer was not satisfied after 2 draft(s)" in result["report"]
+
+
+def test_follow_up_research_still_runs_after_an_unchanged_rewrite():
+    reviews = [
+        Critique(approved=False, feedback="vague"),
+        Critique(approved=False, feedback="need gamma", follow_up_queries=["gamma"]),
+        Critique(approved=True),
+    ]
+    same = f"{LONG} [1]."
+    llm = ScriptedLLM(plan=["alpha"], drafts=[same, same, f"{LONG} with gamma [3]."], reviews=reviews)
+    search = corpus_search()
+    result = run(build_graph(llm, search, Settings(max_revisions=3)), "q", Settings(max_revisions=3))
+    assert "gamma" in search.calls
+    assert result["critique"].approved is True and result["revision"] == 3
 
 
 def test_max_revisions_zero_means_a_single_draft():

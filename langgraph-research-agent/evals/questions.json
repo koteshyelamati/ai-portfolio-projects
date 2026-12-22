@@ -1,0 +1,48 @@
+{
+  "description": "Offline evaluation set. expected_urls: sources a good answer must cite (recall). acceptable_urls: relevant extras that don't count against precision. Everything else cited is a precision miss.",
+  "cases": [
+    {
+      "id": "rag-basics",
+      "question": "What is RAG?",
+      "expected_urls": ["https://offline.example/rag"]
+    },
+    {
+      "id": "langgraph-vs-crewai",
+      "question": "How does LangGraph compare to CrewAI?",
+      "expected_urls": ["https://offline.example/langgraph", "https://offline.example/crewai"],
+      "acceptable_urls": ["https://offline.example/langchain-agents"]
+    },
+    {
+      "id": "multi-agent-limits",
+      "question": "What are the limitations of multi-agent LLM systems?",
+      "expected_urls": ["https://offline.example/multi-agent-limitations"],
+      "acceptable_urls": ["https://offline.example/crewai", "https://offline.example/langgraph"]
+    },
+    {
+      "id": "sse-fastapi",
+      "question": "How do Server-Sent Events work with FastAPI?",
+      "expected_urls": ["https://offline.example/sse", "https://offline.example/fastapi"]
+    },
+    {
+      "id": "prompt-injection",
+      "question": "What is prompt injection?",
+      "expected_urls": ["https://offline.example/prompt-injection"],
+      "acceptable_urls": ["https://offline.example/multi-agent-limitations"]
+    },
+    {
+      "id": "vector-db-rag",
+      "question": "How do vector databases support RAG?",
+      "expected_urls": ["https://offline.example/vector-databases", "https://offline.example/rag"]
+    },
+    {
+      "id": "aws-lambda",
+      "question": "What is AWS Lambda?",
+      "expected_urls": ["https://offline.example/aws-lambda"]
+    },
+    {
+      "id": "langchain-tools",
+      "question": "How do LangChain agents use tools?",
+      "expected_urls": ["https://offline.example/langchain-agents"]
+    }
+  ]
+}
