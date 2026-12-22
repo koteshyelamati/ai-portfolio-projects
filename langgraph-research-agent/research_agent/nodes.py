@@ -6,7 +6,7 @@ import logging
 import re
 from dataclasses import dataclass
 
-from langgraph.types import Send
+from langgraph.types import Send, interrupt
 
 from .config import Settings
 from .fetch import PageFetcher, best_chunks
@@ -31,12 +31,20 @@ class Nodes:
     def planner(self, state: ResearchState) -> dict:
         question = state["question"]
         queries = self.llm.plan(question, self.settings.max_subquestions)
-        cleaned: list[str] = []
-        for q in queries:
-            q = " ".join(str(q).split())[:300]
-            if q and q.lower() not in {c.lower() for c in cleaned}:
-                cleaned.append(q)
-        return {"subquestions": (cleaned or [question])[: self.settings.max_subquestions], "revision": 0}
+        cleaned = clean_queries(queries, self.settings.max_subquestions)
+        return {"subquestions": cleaned or [question], "revision": 0}
+
+    # ------------------------------------------------------------- review_plan
+    def review_plan(self, state: ResearchState) -> dict:
+        """Pause for a person to approve or edit the plan, if this run asked for it.
+
+        A separate node from the planner on purpose: resuming re-executes the
+        interrupted node from the top, and this one makes no LLM call.
+        """
+        if not state.get("review_plan", self.settings.review_plan):
+            return {}
+        decision = interrupt({"question": state["question"], "subquestions": state["subquestions"]})
+        return {"subquestions": apply_plan_decision(decision, state["subquestions"], self.settings.max_subquestions)}
 
     def fan_out(self, state: ResearchState, start: int = 0) -> list[Send]:
         """One researcher per sub-question from ``start`` on, run in parallel."""
@@ -141,6 +149,37 @@ class Nodes:
         if listed:
             lines.append("## Sources\n\n" + "\n".join(f"[{i}] {s.title} — {s.url}" for i, s in listed))
         return {"report": "\n\n".join(lines)}
+
+
+class PlanDecisionError(ValueError):
+    """A plan review answer that can't be applied."""
+
+
+def clean_queries(queries, cap: int) -> list[str]:
+    """Collapse whitespace, trim, drop blanks and case-insensitive repeats, cap the count."""
+    cleaned: list[str] = []
+    for q in queries:
+        q = " ".join(str(q).split())[:300]
+        if q and q.lower() not in {c.lower() for c in cleaned}:
+            cleaned.append(q)
+    return cleaned[:cap]
+
+
+def apply_plan_decision(decision, planned: list[str], cap: int) -> list[str]:
+    """``{"approve": true}`` keeps the plan; ``{"subquestions": [...]}`` replaces it."""
+    if not isinstance(decision, dict):
+        raise PlanDecisionError("plan decision must be an object")
+    edited = decision.get("subquestions")
+    if edited is None:
+        if decision.get("approve") is True:
+            return planned
+        raise PlanDecisionError('send {"approve": true} or {"subquestions": [...]}')
+    if not isinstance(edited, list) or not all(isinstance(q, str) for q in edited):
+        raise PlanDecisionError("subquestions must be a list of strings")
+    cleaned = clean_queries(edited, cap)
+    if not cleaned:
+        raise PlanDecisionError("subquestions must contain at least one non-empty question")
+    return cleaned
 
 
 _CITATION = re.compile(r"\[(\d+)\]")
