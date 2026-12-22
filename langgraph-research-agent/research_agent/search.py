@@ -156,6 +156,10 @@ class TavilySearch:
         return results[:max_results]
 
 
+WIKI_BUSY_CODES = {"search-too-busy", "maxlag", "ratelimited"}
+WIKI_BUSY_ATTEMPTS = 3
+
+
 class WikipediaSearch:
     """MediaWiki full-text search; no API key needed."""
 
@@ -181,12 +185,20 @@ class WikipediaSearch:
             "format": "json",
             "utf8": 1,
         }
-        response = send_with_retry(
-            lambda: self.client.get(f"{self.base}/w/api.php", params=params), "Wikipedia", sleep=self.sleep
-        )
-        data = _get_json(response, "Wikipedia")
-        if "error" in data:
-            raise SearchError(f"Wikipedia error: {data['error'].get('info', 'unknown')}")
+        for attempt in range(WIKI_BUSY_ATTEMPTS):
+            response = send_with_retry(
+                lambda: self.client.get(f"{self.base}/w/api.php", params=params), "Wikipedia", sleep=self.sleep
+            )
+            data = _get_json(response, "Wikipedia")
+            error = data.get("error")
+            if not isinstance(error, dict):
+                break
+            # MediaWiki reports overload as HTTP 200 with an error code, so the
+            # status-based retries above never see it.
+            if error.get("code") in WIKI_BUSY_CODES and attempt < WIKI_BUSY_ATTEMPTS - 1:
+                self.sleep(_retry_delay(response, attempt))
+                continue
+            raise SearchError(f"Wikipedia error: {error.get('info', 'unknown')}")
         results = []
         for item in (data.get("query") or {}).get("search") or []:
             title = item.get("title")

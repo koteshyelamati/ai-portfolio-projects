@@ -150,3 +150,40 @@ def test_auth_errors_are_not_retried():
     with pytest.raises(SearchError, match="rejected the API key"):
         TavilySearch("k", client=client(handler), sleep=NO_SLEEP).search("q", 1)
     assert len(calls) == 1
+
+
+BUSY = {"error": {"code": "search-too-busy", "info": "Search is currently too busy. Please try again later."}}
+FOUND = {"query": {"search": [{"title": "CrewAI", "snippet": "CrewAI is a framework."}]}}
+
+
+def test_wikipedia_busy_replies_are_retried():
+    replies, sleeps = [BUSY, BUSY, FOUND], []
+    search = WikipediaSearch(
+        client=client(lambda r: httpx.Response(200, json=replies.pop(0))), sleep=sleeps.append
+    )
+    assert search.search("What is CrewAI?", 1)[0].title == "CrewAI"
+    assert sleeps == [0.5, 1.0]
+
+
+def test_wikipedia_stays_busy_then_reports_it():
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(200, json=BUSY)
+
+    with pytest.raises(SearchError, match="too busy"):
+        WikipediaSearch(client=client(handler), sleep=NO_SLEEP).search("q", 1)
+    assert len(calls) == 3
+
+
+def test_other_wikipedia_errors_are_not_retried():
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(200, json={"error": {"code": "badvalue", "info": "Unrecognized value"}})
+
+    with pytest.raises(SearchError, match="Unrecognized value"):
+        WikipediaSearch(client=client(handler), sleep=NO_SLEEP).search("q", 1)
+    assert len(calls) == 1
