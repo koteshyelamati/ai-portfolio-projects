@@ -129,3 +129,16 @@ def test_every_prompt_that_sees_sources_marks_them_untrusted():
     # the prompts still format cleanly
     WRITE_PROMPT.format(question="q", notes="n", sources="s", feedback="")
     REVIEW_PROMPT.format(question="q", draft="d", sources="s")
+
+
+def test_offline_plan_splits_how_questions_that_join_two_subjects():
+    llm = OfflineLLM()
+    assert llm.plan("How do Server-Sent Events work with FastAPI?", 3) == [
+        "How do Server-Sent Events work with FastAPI?",
+        "What is Server-Sent Events?",
+        "What is FastAPI?",
+    ]
+    assert llm.plan("How do vector databases support RAG?", 3)[1:] == ["What is vector databases?", "What is RAG?"]
+    # a "how" question isn't re-asked as "How does … work?"
+    assert not any(q.startswith("How does") for q in llm.plan("How do LangChain agents use tools?", 3))
+    assert llm.plan("What is AWS Lambda?", 3)[1] == "How does AWS Lambda work?"

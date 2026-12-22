@@ -55,6 +55,12 @@ _FRAMING = re.compile(
     re.IGNORECASE,
 )
 _TRAILING = re.compile(r"\s+(work|mean|do)$", re.IGNORECASE)
+# Words that join two subjects: "LangGraph compare to CrewAI", "SSE work with FastAPI".
+_JOINERS = re.compile(
+    r",|\band\b|\bvs\.?(?=\s)|\bversus\b|\bcompared?\s+(?:to|with)\b|"
+    r"\b(?:work|works|integrate|integrates|fit|fits)\s+(?:with|into)\b|\b(?:support|supports|power|powers)\b",
+    re.IGNORECASE,
+)
 
 
 def _topic(question: str) -> str:
@@ -76,15 +82,14 @@ class OfflineLLM:
         topic = _topic(question)
         candidates = [question.strip()]
         # A question that names several things gets one sub-question per thing.
-        parts = [
-            p.strip()
-            for p in re.split(r",|\band\b|\bvs\.?(?=\s)|\bversus\b|\bcompared?\s+(?:to|with)\b", topic)
-            if p.strip()
-        ]
+        parts = [p.strip() for p in _JOINERS.split(topic) if p.strip()]
         if len(parts) > 1:
             candidates += [f"What is {p}?" for p in parts]
+        elif not question.lower().lstrip().startswith("how "):
+            # "How does X work?" only reads well when X is a plain subject, and
+            # re-asks the question when it was already a "how" question.
+            candidates.append(f"How does {topic} work?")
         candidates += [
-            f"How does {topic} work?",
             f"What are the limitations of {topic}?",
             f"What are common use cases for {topic}?",
         ]
