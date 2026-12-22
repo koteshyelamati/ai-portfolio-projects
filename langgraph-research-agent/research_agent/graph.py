@@ -8,7 +8,10 @@
 
 from __future__ import annotations
 
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
+
+from .checkpoint import build_checkpointer
 
 from .config import Settings
 from .fetch import PageFetcher
@@ -25,6 +28,7 @@ def build_graph(
     search: SearchProvider,
     settings: Settings | None = None,
     fetcher: PageFetcher | None = None,
+    checkpointer: BaseCheckpointSaver | None = None,
 ):
     settings = settings or Settings()
     nodes = Nodes(llm=llm, search=search, settings=settings, fetcher=fetcher)
@@ -42,7 +46,7 @@ def build_graph(
     graph.add_edge("writer", "critic")
     graph.add_conditional_edges("critic", nodes.route_after_critic, ["writer", "researcher", "finalize"])
     graph.add_edge("finalize", END)
-    return graph.compile()
+    return graph.compile(checkpointer=checkpointer)
 
 
 def recursion_limit(settings: Settings) -> int:
@@ -57,4 +61,6 @@ def recursion_limit(settings: Settings) -> int:
 def build_default_graph(settings: Settings | None = None):
     settings = settings or Settings.from_env()
     fetcher = PageFetcher(timeout=settings.http_timeout) if settings.fetch_pages else None
-    return build_graph(build_llm(settings), build_search(settings), settings, fetcher)
+    return build_graph(
+        build_llm(settings), build_search(settings), settings, fetcher, build_checkpointer(settings)
+    )

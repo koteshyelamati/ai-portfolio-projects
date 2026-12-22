@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from typing import Any, Iterator
 
 from pydantic import BaseModel
@@ -49,8 +50,16 @@ def to_result(state: ResearchState) -> ResearchResult:
     )
 
 
-def run_config(settings: Settings) -> dict:
-    return {"recursion_limit": recursion_limit(settings)}
+def new_run_id() -> str:
+    return uuid.uuid4().hex
+
+
+def run_config(settings: Settings, run_id: str | None = None) -> dict:
+    """Graph config for one run; the run id is the checkpointer's thread id."""
+    return {
+        "recursion_limit": recursion_limit(settings),
+        "configurable": {"thread_id": run_id or new_run_id()},
+    }
 
 
 def run(graph, question: str, settings: Settings) -> ResearchResult:

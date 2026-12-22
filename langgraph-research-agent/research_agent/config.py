@@ -43,6 +43,8 @@ class Settings:
     max_revisions: int = 2
     fetch_pages: bool = False
     http_timeout: float = 10.0
+    checkpoint_db: str | None = None  # SQLite file for run checkpoints; in-memory when None
+    review_plan: bool = False  # default for runs that don't say whether to pause for plan review
 
     def __post_init__(self) -> None:
         if self.llm_provider not in LLM_PROVIDERS:
@@ -59,6 +61,8 @@ class Settings:
             raise ValueError("max_revisions must be between 0 and 5")
         if self.http_timeout <= 0:
             raise ValueError("http_timeout must be positive")
+        if self.checkpoint_db is not None and not self.checkpoint_db.strip():
+            raise ValueError("checkpoint_db must be a file path or None")
         if self.llm_provider == "openai" and not self.openai_api_key:
             raise ValueError("RESEARCH_LLM=openai needs OPENAI_API_KEY")
         if self.search_provider == "tavily" and not self.tavily_api_key:
@@ -76,4 +80,6 @@ class Settings:
             results_per_query=_int_env("RESEARCH_RESULTS_PER_QUERY", 3),
             max_revisions=_int_env("RESEARCH_MAX_REVISIONS", 2),
             fetch_pages=_bool_env("RESEARCH_FETCH_PAGES", False),
+            checkpoint_db=(os.getenv("RESEARCH_CHECKPOINT_DB") or "").strip() or None,
+            review_plan=_bool_env("RESEARCH_REVIEW_PLAN", False),
         )
