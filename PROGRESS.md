@@ -3,7 +3,8 @@
 ## Active project
 
 **langgraph-research-agent** — 🚧 in progress (started 2026-12-21). Graph, search, page fetching,
-API (SSE) and CLI are done and tested offline; checkpointing and plan approval are next.
+SSE API, CLI, SQLite-checkpointed runs with plan review and resume, search concurrency cap and an
+offline citation evaluation in CI are done; a React UI and run history are next.
 
 **react-lambda-dashboard** — ✅ complete (2026-12-20). Deploy workflow is in place but skipped
 until `DASHBOARD_DEPLOY_ROLE_ARN` is set (see `react-lambda-dashboard/deploy/DEPLOY.md`).
@@ -12,17 +13,37 @@ until `DASHBOARD_DEPLOY_ROLE_ARN` is set (see `react-lambda-dashboard/deploy/DEP
 
 ## Next steps
 
-1. Checkpointing: `SqliteSaver` (langgraph-checkpoint-sqlite) keyed by a run/thread id;
-   `GET /research/{id}` to fetch a finished or interrupted run, resume after a crash
-2. Human-in-the-loop: `interrupt()` after the planner so a user can edit/approve sub-questions
-   (`POST /research/{id}/plan`), with an opt-out flag for unattended runs
-3. Small evaluation set (questions + expected source URLs) scoring citation precision/recall
-   offline; then a React page on top of `/research/stream`
-4. Live Wikipedia runs from this environment hit HTTP 429 after a few runs (shared egress):
-   consider a per-provider concurrency limit (semaphore) in addition to the retries
-5. After that: `s3-glue-pipeline`
+1. React page on top of `/research/stream`: live progress, plan review form (approve / edit
+   sub-questions via `/research/{id}/plan/stream`), report with clickable citations
+2. `GET /research` run history from the checkpoint DB (list threads, newest first, with status);
+   a retention setting to prune old runs (see langgraph #7644 for SQLite deletes upstream)
+3. Live evaluation cases (Wikipedia article URLs) run on demand, not in CI; live runs from this
+   environment are still often rate-limited (HTTP 429 / `search-too-busy`)
+4. Then mark the research agent complete and start `s3-glue-pipeline`
 
 ## Run history
+
+### 2026-12-22 — langgraph-research-agent: checkpointed runs, plan review, resume, evaluation
+- Issues: #50 (SQLite checkpointer), #51 (plan review with `interrupt()`), #52 (run endpoints + CLI), #53 (search concurrency), #54 (evaluation set), #55 (docs)
+- PR #56 (runs): `RESEARCH_CHECKPOINT_DB` → `SqliteSaver` (WAL) or in-memory; run id = `thread_id`;
+  state models registered via `allowed_msgpack_modules` (LangGraph 1.3 warned they'd be blocked
+  on read-back). `review_plan` node interrupts after the planner (separate node so resuming
+  doesn't repeat the LLM plan call); edits cleaned/capped, invalid answers 422 and the run stays
+  paused. Service run states awaiting_plan / running / interrupted / done, per-process guard
+  against driving a run twice. API: run-shaped `POST /research`, `GET /research/{id}`,
+  `/plan`, `/plan/stream`, `/resume`; SSE `run` and `plan` events. CLI `--review-plan`,
+  `--resume`, `--checkpoint-db`. Verified by killing and restarting uvicorn mid-review.
+  146 tests (was 111).
+- PR #57 (evals + hardening): `RESEARCH_SEARCH_CONCURRENCY` semaphore (held through retries);
+  `evals/questions.json` + `python -m research_agent.evaluate` (macro precision/recall, misses
+  listed, exit 1 below threshold). Baseline 0.96 / 0.94 exposed two offline-model bugs — awkward
+  "How does X support Y work?" plans and a weak runner-up sentence citing the wrong page — fixed
+  to 1.00 / 1.00, CI gate at 0.95. A live Wikipedia run found the critic rewriting an unchanged
+  "could not find sources" draft until the budget ran out (now stops when a rewrite is identical,
+  unless new searches were requested) and HTTP-200 `search-too-busy` replies not being retried
+  (now retried). 166 tests.
+- OPEN_SOURCE_IDEAS.md: langchain-aws #1620 re-checked; langgraph #7644 noted as claimed;
+  langgraph #10250 and fds #379 couldn't be re-checked (fetch limit)
 
 ### 2026-12-21 — langgraph-research-agent: graph, search, SSE API and CLI
 - Issues: #43 (scaffold, state, LLM), #44 (search + fetch), #45 (graph), #46 (API + CLI), #47 (CI + docs)
