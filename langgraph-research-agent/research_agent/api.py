@@ -4,24 +4,53 @@ from __future__ import annotations
 
 import json
 import logging
+from contextlib import contextmanager
 from typing import Annotated, Any, Iterator
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Path, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints
 
 from . import __version__
 from .config import Settings
 from .graph import build_default_graph
-from .service import ResearchResult, run, stream_events
+from .nodes import PlanDecisionError
+from .service import (
+    RunConflict,
+    RunNotFound,
+    RunStatus,
+    decide_plan,
+    get_run,
+    resume,
+    start,
+    stream_events,
+    stream_plan_decision,
+)
 
 log = logging.getLogger(__name__)
 
 Question = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)]
 
 
+RunId = Annotated[str, Path(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
+SubQuestion = Annotated[str, StringConstraints(max_length=300)]
+
+
 class ResearchRequest(BaseModel):
     question: Question
+    review_plan: bool | None = Field(
+        default=None, description="Pause after planning for approval; defaults to RESEARCH_REVIEW_PLAN"
+    )
+
+
+class PlanDecision(BaseModel):
+    """Either ``{"approve": true}`` or ``{"subquestions": [...]}`` to replace the plan."""
+
+    approve: bool | None = None
+    subquestions: list[SubQuestion] | None = Field(default=None, max_length=20)
+
+    def as_resume_value(self) -> dict:
+        return self.model_dump(exclude_none=True)
 
 
 def create_app(settings: Settings | None = None, graph: Any = None) -> FastAPI:
@@ -44,23 +73,63 @@ def create_app(settings: Settings | None = None, graph: Any = None) -> FastAPI:
 
     # Sync endpoints: FastAPI runs them in a worker thread, so a long graph run
     # doesn't block the event loop for other requests.
-    @app.post("/research", response_model=ResearchResult)
-    def research(body: ResearchRequest, graph=Depends(get_graph)) -> ResearchResult:
-        try:
-            return run(graph, body.question, settings)
-        except Exception:
-            log.exception("research run failed")
-            raise HTTPException(status_code=500, detail="Research failed; see server logs.") from None
+    @app.post("/research", response_model=RunStatus)
+    def research(body: ResearchRequest, graph=Depends(get_graph)) -> RunStatus:
+        with errors_as_http():
+            return start(graph, body.question, settings, review_plan=body.review_plan)
 
     @app.post("/research/stream")
     def research_stream(body: ResearchRequest, graph=Depends(get_graph)) -> StreamingResponse:
-        return StreamingResponse(
-            sse(stream_events(graph, body.question, settings)),
-            media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-        )
+        return event_stream(stream_events(graph, body.question, settings, review_plan=body.review_plan))
+
+    @app.get("/research/{run_id}", response_model=RunStatus)
+    def research_status(run_id: RunId, graph=Depends(get_graph)) -> RunStatus:
+        with errors_as_http():
+            return get_run(graph, run_id)
+
+    @app.post("/research/{run_id}/plan", response_model=RunStatus)
+    def research_plan(run_id: RunId, body: PlanDecision, graph=Depends(get_graph)) -> RunStatus:
+        with errors_as_http():
+            return decide_plan(graph, run_id, body.as_resume_value(), settings)
+
+    @app.post("/research/{run_id}/plan/stream")
+    def research_plan_stream(run_id: RunId, body: PlanDecision, graph=Depends(get_graph)) -> StreamingResponse:
+        with errors_as_http():  # validation and state checks happen before streaming starts
+            events = stream_plan_decision(graph, run_id, body.as_resume_value(), settings)
+        return event_stream(events)
+
+    @app.post("/research/{run_id}/resume", response_model=RunStatus)
+    def research_resume(run_id: RunId, graph=Depends(get_graph)) -> RunStatus:
+        with errors_as_http():
+            return resume(graph, run_id, settings)
 
     return app
+
+
+@contextmanager
+def errors_as_http() -> Iterator[None]:
+    """Map service errors to HTTP statuses; hide everything else behind a generic 500."""
+    try:
+        yield
+    except RunNotFound:
+        raise HTTPException(status_code=404, detail="Unknown run id.") from None
+    except RunConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except PlanDecisionError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    except HTTPException:
+        raise
+    except Exception:
+        log.exception("research run failed")
+        raise HTTPException(status_code=500, detail="Research failed; see server logs.") from None
+
+
+def event_stream(events: Iterator[tuple[str, Any]]) -> StreamingResponse:
+    return StreamingResponse(
+        sse(events),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 def format_sse(event: str, data: Any, event_id: int | None = None) -> str:

@@ -21,7 +21,7 @@ from research_agent.service import (
 )
 from research_agent.state import Critique, Finding, Source
 
-from .fakes import ScriptedLLM
+from .fakes import FlakyWriterLLM
 
 
 def test_to_result_marks_cited_sources_and_unresolved_feedback():
@@ -64,18 +64,6 @@ def test_stream_ends_with_the_same_result_as_run():
 
 
 # ------------------------------------------------------------ run lifecycle
-
-
-class FlakyWriterLLM(ScriptedLLM):
-    """Fails the first draft, as if the model API or the process went away mid-run."""
-
-    failures = 1
-
-    def write(self, *args, **kwargs):
-        if self.failures:
-            self.failures -= 1
-            raise ConnectionError("model API went away")
-        return super().write(*args, **kwargs)
 
 
 def offline_graph(llm=None, settings=None):
