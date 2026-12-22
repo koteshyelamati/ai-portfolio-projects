@@ -256,3 +256,8 @@ def stream_plan_decision(graph, run_id: str, decision: Any, settings: Settings) 
     """Validate now (so errors can still be an HTTP status), then stream the rest of the run."""
     _check_plan_decision(graph, run_id, decision, settings)
     return _stream(graph, Command(resume=decision), settings, run_id)
+
+
+def stream_resume(graph, run_id: str, settings: Settings) -> Iterator[Event]:
+    _check_resumable(graph, run_id)
+    return _stream(graph, None, settings, run_id)
