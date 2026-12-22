@@ -70,6 +70,7 @@ class ResearchState(TypedDict, total=False):
     sources: Annotated[list[Source], merge_sources]
     findings: Annotated[list[Finding], operator.add]
     draft: str
+    stalled: bool  # the latest rewrite came back unchanged
     critique: Critique
     revision: int
     report: str
