@@ -142,3 +142,14 @@ def test_offline_plan_splits_how_questions_that_join_two_subjects():
     # a "how" question isn't re-asked as "How does … work?"
     assert not any(q.startswith("How does") for q in llm.plan("How do LangChain agents use tools?", 3))
     assert llm.plan("What is AWS Lambda?", 3)[1] == "How does AWS Lambda work?"
+
+
+def test_offline_summary_drops_a_runner_up_that_only_shares_an_incidental_word():
+    sources = [
+        Source(url="https://pi", title="PI", content="Prompt injection hides instructions in untrusted text."),
+        Source(url="https://lc", title="LC", content="LangChain ships prompt templates and tools."),
+        Source(url="https://pi2", title="PI2", content="Prompt injection is hard to rule out entirely."),
+    ]
+    summary = OfflineLLM().summarize("What is prompt injection?", sources)
+    assert "templates" not in summary
+    assert summary.count("Prompt injection") == 2  # an equally good second sentence is kept

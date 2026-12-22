@@ -75,6 +75,9 @@ def _topic(question: str) -> str:
     return topic or question.strip()
 
 
+RUNNER_UP_RATIO = 0.75
+
+
 class OfflineLLM:
     """Deterministic, extractive stand-in for a chat model."""
 
@@ -106,7 +109,10 @@ class OfflineLLM:
             for sentence in sentences(source.content):
                 scored.append((overlap_score(terms, sentence), -order, sentence))
         scored.sort(reverse=True)
-        picked = [s for score, _, s in scored[:2] if score > 0]
+        best = scored[0][0] if scored else 0.0
+        # A runner-up that matches far fewer query terms is usually an incidental
+        # word ("prompt templates" for "prompt injection"); citing it hurts precision.
+        picked = [s for score, _, s in scored[:2] if score > 0 and score >= RUNNER_UP_RATIO * best]
         return " ".join(picked) if picked else "No relevant information was found."
 
     def write(
