@@ -46,3 +46,15 @@ class ScriptedLLM(OfflineLLM):
         if self.reviews:
             return self.reviews.pop(0)
         return Critique(approved=True)
+
+
+class FlakyWriterLLM(ScriptedLLM):
+    """Fails the first draft, as if the model API or the process went away mid-run."""
+
+    failures = 1
+
+    def write(self, *args, **kwargs):
+        if self.failures:
+            self.failures -= 1
+            raise ConnectionError("model API went away")
+        return super().write(*args, **kwargs)

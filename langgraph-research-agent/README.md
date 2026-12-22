@@ -5,13 +5,18 @@ Ask a question; a **planner** breaks it into sub-questions, one **researcher** p
 searches in parallel, a **writer** drafts a cited answer and a **critic** checks it — sending it
 back for a rewrite or more searches until it passes or the revision budget runs out.
 
+Runs are checkpointed (SQLite or in memory), so a run can **pause for a person to approve or edit
+the plan** and can be **resumed after a crash** from its last completed step.
+
 Runs fully offline by default (deterministic model + bundled corpus), so tests and CI need no
 API keys. Switch to OpenAI and Wikipedia/Tavily with environment variables.
 
 ```mermaid
 graph TD
     START([start]) --> planner
-    planner -. "Send × N (parallel)" .-> researcher
+    planner --> review_plan
+    review_plan -. "interrupt: approve / edit (optional)" .-> review_plan
+    review_plan -. "Send × N (parallel)" .-> researcher
     researcher --> writer
     writer --> critic
     critic -. "rewrite" .-> writer
@@ -25,6 +30,7 @@ graph TD
 | Node | Does | Notes |
 |---|---|---|
 | `planner` | Splits the question into ≤ `RESEARCH_MAX_SUBQUESTIONS` queries | Cleans and de-duplicates; falls back to the question itself |
+| `review_plan` | Pauses with `interrupt()` for approval or edits, when the run asks for it | Separate from the planner so resuming re-runs only this cheap node, not the LLM call; edits are cleaned and capped like the planner's output |
 | `researcher` | Searches one query, optionally reads the pages, summarizes | Fanned out with `Send`; search errors become a finding instead of failing the run |
 | `writer` | Drafts the answer with `[n]` citations | Gets the critic's feedback on rewrites |
 | `critic` | Mechanical citation check, then an LLM review | Unknown `[n]` or uncited paragraphs go straight back to the writer without an LLM call; the review can ask for follow-up searches |
@@ -45,6 +51,14 @@ Things worth knowing:
   sentence can't introduce citations to sources that don't exist. Every prompt that
   includes source text tells the model it is untrusted data, not instructions; as with any
   web-reading agent, prompt injection is still a risk.
+- **Runs are threads.** Each run's id is the checkpointer's `thread_id`, and every step is saved
+  (`RESEARCH_CHECKPOINT_DB` for a SQLite file, in memory otherwise). A run is `awaiting_plan`,
+  `running`, `interrupted` (stopped part-way, e.g. the model API failed or the process died) or
+  `done`. Resuming an interrupted run continues from the last completed step: planning and finished
+  research aren't redone. A per-process registry stops two requests driving the same run; with
+  several workers, route a run's requests to one of them. The state's pydantic models are
+  registered with the checkpoint serializer, which LangGraph 1.3 requires to read them back
+  without warnings.
 - **Search providers retry politely.** 429/5xx and connection errors are retried up to three times
   with capped backoff, honouring `Retry-After`. Bad API keys are not retried.
 
@@ -71,6 +85,7 @@ RESEARCH_LLM=openai OPENAI_API_KEY=sk-... RESEARCH_SEARCH=tavily TAVILY_API_KEY=
 `--stream` prints each step to stderr and the report to stdout, e.g.:
 
 ```text
+run: 5d0c7c0f6b3a4c1e9d7e2f8a1b4c6d90
 plan: How does LangGraph compare to CrewAI? | What is LangGraph? | What is CrewAI?
 research [0] 'How does LangGraph compare to CrewAI?': 3 source(s)
 research [1] 'What is LangGraph?': 3 source(s)
@@ -78,6 +93,21 @@ research [2] 'What is CrewAI?': 1 source(s)
 draft 1 written (85 words)
 review: approved
 ```
+
+Review the plan before any searching, and resume runs from a SQLite file:
+
+```bash
+python -m research_agent "What is RAG?" --review-plan --checkpoint-db runs.db
+# Proposed sub-questions:
+#   1. What is RAG?
+#   2. How does RAG work?
+#   3. What are the limitations of RAG?
+# Press Enter to approve, or type replacements separated by '|': What is RAG? | What are vector databases?
+
+python -m research_agent --resume 5d0c7c0f6b3a4c1e9d7e2f8a1b4c6d90 --checkpoint-db runs.db
+```
+
+A run that fails part-way prints the `--resume` command (when a checkpoint file is in use).
 
 ### API
 
@@ -88,8 +118,12 @@ uvicorn research_agent.api:create_app --factory --port 8000
 | Endpoint | Description |
 |---|---|
 | `GET /health` | Status and configured providers |
-| `POST /research` | `{"question": "..."}` (3–500 chars) → report, answer, sub-questions, numbered sources (with `cited`), `approved`, `revisions` |
-| `POST /research/stream` | Same input; Server-Sent Events: one `node` event per step, then `done` with the full result (or `error`) |
+| `POST /research` | `{"question": "...", "review_plan": false}` (question 3–500 chars; `review_plan` defaults to `RESEARCH_REVIEW_PLAN`) → a run: `{run_id, status, question, subquestions, result}`; `result` (report, answer, numbered sources with `cited`, `approved`, `revisions`) is set once `status` is `done` |
+| `POST /research/stream` | Same input; Server-Sent Events: `run` (the id), one `node` event per step, then `done` with the result, `plan` if the run paused for review, or `error` |
+| `GET /research/{run_id}` | The run's status (and result when done); 404 for unknown ids |
+| `POST /research/{run_id}/plan` | `{"approve": true}` or `{"subquestions": ["...", "..."]}` → continues the run and returns it; 409 unless the run is `awaiting_plan`, 422 for an empty or invalid plan (the run stays paused) |
+| `POST /research/{run_id}/plan/stream` | Same, streamed as SSE; errors are returned as HTTP statuses before the stream starts |
+| `POST /research/{run_id}/resume` | Continue an `interrupted` run from its last checkpoint; 409 otherwise |
 
 ```bash
 curl -N -X POST localhost:8000/research/stream \
@@ -97,17 +131,32 @@ curl -N -X POST localhost:8000/research/stream \
 ```
 
 ```text
-event: node
+event: run
 id: 0
-data: {"node": "planner", "subquestions": ["What is RAG?", "How does RAG work?", "What are the limitations of RAG?"]}
+data: {"run_id": "b4dff1f2e29c4fd5ac17e2e7dfe83136"}
 
 event: node
 id: 1
+data: {"node": "planner", "subquestions": ["What is RAG?", "How does RAG work?", "What are the limitations of RAG?"]}
+
+event: node
+id: 2
 data: {"node": "researcher", "query": "What is RAG?", "query_index": 0, "sources": [...], "summary": "..."}
 ...
 event: done
-id: 7
+id: 8
 data: {"question": "What is RAG?", "report": "...", "approved": true, "revisions": 1, ...}
+```
+
+With plan review, the stream stops at a `plan` event; send the decision to continue:
+
+```bash
+curl -s -X POST localhost:8000/research -H 'content-type: application/json' \
+  -d '{"question": "How does LangGraph compare to CrewAI?", "review_plan": true}'
+# {"run_id": "b4df…", "status": "awaiting_plan", "subquestions": [...], "result": null}
+
+curl -N -X POST localhost:8000/research/b4df…/plan/stream -H 'content-type: application/json' \
+  -d '{"subquestions": ["What is LangGraph?", "What is CrewAI?"]}'
 ```
 
 Internal errors return a generic 500 (or a final `error` event once streaming has started) and
@@ -124,6 +173,8 @@ are logged server-side.
 | `RESEARCH_RESULTS_PER_QUERY` | `3` | 1–10 |
 | `RESEARCH_MAX_REVISIONS` | `2` | 0–5 rewrites after the first draft |
 | `RESEARCH_FETCH_PAGES` | `false` | Read result pages instead of using snippets |
+| `RESEARCH_CHECKPOINT_DB` | _(unset)_ | SQLite file for run checkpoints (created on first use); unset keeps runs in memory: lost on restart, and the API keeps every run until then, so set it for a long-running server |
+| `RESEARCH_REVIEW_PLAN` | `false` | Default for runs that don't set `review_plan`: pause after planning for approval |
 
 Invalid values fail at startup with a message naming the variable. See `.env.example`.
 
@@ -132,13 +183,14 @@ Invalid values fail at startup with a message naming the variable. See `.env.exa
 ```text
 research_agent/
   config.py   settings from env
+  checkpoint.py  SQLite / in-memory checkpointers with the state types registered
   state.py    typed state, Source/Finding/Critique, source reducer
   llm.py      LLM interface: OfflineLLM, ChatModelLLM (any LangChain chat model)
   search.py   OfflineSearch, WikipediaSearch, TavilySearch, retries
   fetch.py    public-address checks, HTML → text, chunking
-  nodes.py    planner, researcher, writer, critic, finalize, citation checks
+  nodes.py    planner, review_plan, researcher, writer, critic, finalize, citation checks
   graph.py    StateGraph wiring
-  service.py  results and progress events shared by API and CLI
+  service.py  run lifecycle (start, status, plan decisions, resume) and progress events
   api.py      FastAPI app with SSE
   cli.py      command line
 ```
@@ -149,12 +201,12 @@ research_agent/
 python -m pytest -q
 ```
 
-111 tests, all offline: HTTP adapters use `httpx.MockTransport`, graph tests use a scripted
+146 tests, all offline: HTTP adapters use `httpx.MockTransport`, graph tests use a scripted
 LLM to cover approval, rewrites, broken citations, follow-up research, the revision guard and
-search outages. CI runs them on Python 3.11–3.13 (`.github/workflows/research-agent.yml`).
+search outages; run tests cover plan review, a run surviving a new SQLite connection, and
+resuming after a mid-run failure without redoing research. CI runs them on Python 3.11–3.13 (`.github/workflows/research-agent.yml`).
 
 ## Next
 
-- Checkpointing (SQLite) so runs can resume, and human approval of the plan before research
 - Run history and a small web UI on top of the SSE endpoint
 - Evaluation set: questions with expected sources, scored on citation precision

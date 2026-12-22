@@ -9,7 +9,7 @@ from research_agent.graph import build_graph
 from research_agent.llm import OfflineLLM
 from research_agent.search import OfflineSearch
 
-from .fakes import ScriptedLLM
+from .fakes import FlakyWriterLLM, ScriptedLLM
 
 
 @pytest.fixture
@@ -33,7 +33,9 @@ def test_health(client):
 def test_research_returns_report_and_numbered_sources(client):
     res = client.post("/research", json={"question": "  What is RAG?  "})
     assert res.status_code == 200
-    body = res.json()
+    run = res.json()
+    assert run["status"] == "done" and len(run["run_id"]) == 32
+    body = run["result"]
     assert body["question"] == "What is RAG?"
     assert body["approved"] is True
     assert body["revisions"] == 1
@@ -55,7 +57,7 @@ class Boom:
         raise RuntimeError("secret internal detail")
 
     def stream(self, *args, **kwargs):
-        yield ("updates", {"planner": {"subquestions": ["a"]}})
+        yield {"planner": {"subquestions": ["a"]}}
         raise RuntimeError("secret internal detail")
 
 
@@ -98,10 +100,75 @@ def test_stream_shows_rewrites():
 def test_stream_reports_failures_as_an_error_event():
     client = TestClient(create_app(Settings(), Boom()))
     events = parse_sse(client.post("/research/stream", json={"question": "What is RAG?"}).text)
-    assert [e for e, _, _ in events] == ["node", "error"]
+    assert [e for e, _, _ in events] == ["run", "node", "error"]
     assert "secret" not in json.dumps(events)
 
 
 def test_format_sse_keeps_multiline_text_on_one_data_line():
     text = format_sse("node", {"draft": "a\n\nb"}, 3)
     assert text == 'event: node\nid: 3\ndata: {"draft": "a\\n\\nb"}\n\n'
+
+
+# ------------------------------------------------------------ runs and plan review
+def test_get_run_returns_the_finished_result(client):
+    run = client.post("/research", json={"question": "What is RAG?"}).json()
+    res = client.get(f"/research/{run['run_id']}")
+    assert res.status_code == 200
+    assert res.json() == run
+
+
+@pytest.mark.parametrize("run_id, status", [("0" * 32, 404), ("bad id!", 422), ("x" * 65, 422)])
+def test_unknown_or_malformed_run_ids(client, run_id, status):
+    assert client.get(f"/research/{run_id}").status_code == status
+
+
+def test_plan_review_over_http(client):
+    paused = client.post("/research", json={"question": "What is RAG?", "review_plan": True}).json()
+    assert paused["status"] == "awaiting_plan"
+    assert paused["result"] is None
+    run_id = paused["run_id"]
+
+    assert client.post(f"/research/{run_id}/resume").status_code == 409  # waiting for a person, not stuck
+    for bad in ({}, {"approve": False}, {"subquestions": ["  "]}, {"subquestions": ["x" * 301]}):
+        assert client.post(f"/research/{run_id}/plan", json=bad).status_code == 422, bad
+    assert client.get(f"/research/{run_id}").json()["status"] == "awaiting_plan"
+
+    res = client.post(f"/research/{run_id}/plan", json={"subquestions": ["What is Server-Sent Events?"]})
+    assert res.status_code == 200
+    done = res.json()
+    assert done["status"] == "done"
+    assert done["subquestions"] == ["What is Server-Sent Events?"]
+    assert any(s["url"].endswith("/sse") for s in done["result"]["sources"])
+
+    again = client.post(f"/research/{run_id}/plan", json={"approve": True})
+    assert again.status_code == 409
+    assert "done" in again.json()["detail"]
+
+
+def test_plan_review_over_sse(client):
+    events = parse_sse(client.post("/research/stream", json={"question": "What is RAG?", "review_plan": True}).text)
+    assert [e for e, _, _ in events] == ["run", "node", "plan"]
+    run_id = events[0][2]["run_id"]
+    assert events[-1][2]["subquestions"] == events[1][2]["subquestions"]
+
+    bad = client.post(f"/research/{run_id}/plan/stream", json={"subquestions": []})
+    assert bad.status_code == 422  # rejected before any event was sent
+
+    rest = parse_sse(client.post(f"/research/{run_id}/plan/stream", json={"approve": True}).text)
+    assert rest[0][0] == "run" and rest[-1][0] == "done"
+    assert client.post(f"/research/{run_id}/plan/stream", json={"approve": True}).status_code == 409
+    assert client.post("/research/" + "0" * 32 + "/plan/stream", json={"approve": True}).status_code == 404
+
+
+def test_resume_continues_a_run_that_failed_part_way():
+    settings = Settings()
+    client = TestClient(create_app(settings, build_graph(FlakyWriterLLM(), OfflineSearch(), settings)))
+    events = parse_sse(client.post("/research/stream", json={"question": "What is RAG?"}).text)
+    assert events[-1][0] == "error"
+    run_id = events[0][2]["run_id"]
+    assert client.get(f"/research/{run_id}").json()["status"] == "interrupted"
+
+    res = client.post(f"/research/{run_id}/resume")
+    assert res.status_code == 200
+    assert res.json()["status"] == "done"
+    assert client.post(f"/research/{run_id}/resume").status_code == 409

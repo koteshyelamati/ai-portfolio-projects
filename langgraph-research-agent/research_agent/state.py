@@ -65,6 +65,7 @@ def normalize_url(url: str) -> str:
 
 class ResearchState(TypedDict, total=False):
     question: str
+    review_plan: bool  # pause after planning for a person to approve or edit
     subquestions: list[str]
     sources: Annotated[list[Source], merge_sources]
     findings: Annotated[list[Finding], operator.add]

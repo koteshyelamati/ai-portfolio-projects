@@ -12,6 +12,8 @@ ENV_VARS = [
     "RESEARCH_RESULTS_PER_QUERY",
     "RESEARCH_MAX_REVISIONS",
     "RESEARCH_FETCH_PAGES",
+    "RESEARCH_CHECKPOINT_DB",
+    "RESEARCH_REVIEW_PLAN",
 ]
 
 
@@ -69,3 +71,20 @@ def test_providers_that_need_keys(monkeypatch):
         Settings.from_env()
     monkeypatch.setenv("TAVILY_API_KEY", "tvly-test")
     assert Settings.from_env().search_provider == "tavily"
+
+
+def test_checkpoint_and_review_settings(monkeypatch):
+    assert Settings.from_env().checkpoint_db is None
+    assert Settings.from_env().review_plan is False
+    monkeypatch.setenv("RESEARCH_CHECKPOINT_DB", "  runs/research.db ")
+    monkeypatch.setenv("RESEARCH_REVIEW_PLAN", "true")
+    s = Settings.from_env()
+    assert s.checkpoint_db == "runs/research.db"
+    assert s.review_plan is True
+
+
+def test_blank_checkpoint_db_means_in_memory(monkeypatch):
+    monkeypatch.setenv("RESEARCH_CHECKPOINT_DB", "   ")
+    assert Settings.from_env().checkpoint_db is None
+    with pytest.raises(ValueError, match="checkpoint_db"):
+        Settings(checkpoint_db=" ")

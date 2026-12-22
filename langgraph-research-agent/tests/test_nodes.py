@@ -1,8 +1,9 @@
 import httpx
+import pytest
 
 from research_agent.config import Settings
 from research_agent.fetch import PageFetcher
-from research_agent.nodes import MAX_SOURCE_CHARS, Nodes
+from research_agent.nodes import MAX_SOURCE_CHARS, Nodes, PlanDecisionError, apply_plan_decision, clean_queries
 from research_agent.search import SearchResult
 
 from .fakes import FakeSearch, ScriptedLLM
@@ -135,3 +136,36 @@ def test_finalize_lists_cited_sources_and_unresolved_feedback():
     assert "_Note: the reviewer was not satisfied after 3 draft(s): still vague_" in report
     assert report.endswith("## Sources\n\n[1] S1 — https://s1\n[3] S3 — https://s3")
     assert "S2" not in report
+
+
+# ------------------------------------------------------------ plan review
+
+
+def test_clean_queries_trims_dedupes_and_caps():
+    assert clean_queries(["  a   b ", "A B", "", "c", "d"], 2) == ["a b", "c"]
+    assert clean_queries(["x" * 400], 3) == ["x" * 300]
+
+
+def test_plan_decision_approve_keeps_the_plan():
+    assert apply_plan_decision({"approve": True}, ["a", "b"], 3) == ["a", "b"]
+
+
+def test_plan_decision_edits_are_cleaned_and_capped():
+    edited = {"subquestions": [" What is  RAG? ", "what is rag?", "Why RAG?", "When?", "Extra"]}
+    assert apply_plan_decision(edited, ["a"], 3) == ["What is RAG?", "Why RAG?", "When?"]
+
+
+@pytest.mark.parametrize(
+    "decision, message",
+    [
+        ("yes", "must be an object"),
+        ({}, "approve"),
+        ({"approve": "true"}, "approve"),
+        ({"subquestions": "a"}, "list of strings"),
+        ({"subquestions": [1]}, "list of strings"),
+        ({"subquestions": ["  ", ""]}, "at least one"),
+    ],
+)
+def test_plan_decision_rejects_bad_answers(decision, message):
+    with pytest.raises(PlanDecisionError, match=message):
+        apply_plan_decision(decision, ["a"], 3)

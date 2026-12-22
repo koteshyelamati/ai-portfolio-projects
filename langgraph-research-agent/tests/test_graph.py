@@ -1,3 +1,8 @@
+import uuid
+
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
+
 from research_agent.config import Settings
 from research_agent.graph import NODE_NAMES, build_graph, recursion_limit
 from research_agent.llm import OfflineLLM
@@ -10,7 +15,8 @@ LONG = "This paragraph is clearly long enough to need a citation"
 
 
 def run(graph, question, settings=None):
-    return graph.invoke({"question": question}, {"recursion_limit": recursion_limit(settings or Settings())})
+    config = {"configurable": {"thread_id": uuid.uuid4().hex}, "recursion_limit": recursion_limit(settings or Settings())}
+    return graph.invoke({"question": question}, config)
 
 
 def corpus_search():
@@ -105,3 +111,58 @@ def test_search_failures_do_not_crash_the_run():
 def test_graph_has_the_expected_nodes():
     graph = build_graph(OfflineLLM(), OfflineSearch())
     assert set(NODE_NAMES) <= set(graph.get_graph().nodes)
+
+
+# ------------------------------------------------------------ plan review
+
+
+def thread(run_id="r1"):
+    return {"configurable": {"thread_id": run_id}, "recursion_limit": recursion_limit(Settings())}
+
+
+def test_review_plan_pauses_before_research_and_uses_the_edited_plan():
+    search = corpus_search()
+    llm = ScriptedLLM(plan=["alpha", "beta"])
+    graph = build_graph(llm, search, checkpointer=InMemorySaver())
+
+    paused = graph.invoke({"question": "q", "review_plan": True}, thread())
+    assert search.calls == []  # nothing researched yet
+    [pending] = paused["__interrupt__"]
+    assert pending.value == {"question": "q", "subquestions": ["alpha", "beta"]}
+    assert graph.get_state(thread()).next == ("review_plan",)
+
+    result = graph.invoke(Command(resume={"subquestions": ["gamma", " gamma "]}), thread())
+    assert search.calls == ["gamma"]
+    assert result["subquestions"] == ["gamma"]
+    assert [s.url for s in result["sources"]] == ["https://c1"]
+    assert "## Sources" in result["report"]
+
+
+def test_approving_the_plan_researches_it_unchanged():
+    search = corpus_search()
+    graph = build_graph(ScriptedLLM(plan=["alpha", "beta"]), search, checkpointer=InMemorySaver())
+    graph.invoke({"question": "q", "review_plan": True}, thread())
+    result = graph.invoke(Command(resume={"approve": True}), thread())
+    assert sorted(search.calls) == ["alpha", "beta"]
+    assert result["subquestions"] == ["alpha", "beta"]
+
+
+def test_review_defaults_to_the_setting_and_a_run_can_opt_out():
+    settings = Settings(review_plan=True)
+    graph = build_graph(ScriptedLLM(plan=["alpha"]), corpus_search(), settings, checkpointer=InMemorySaver())
+    assert "__interrupt__" in graph.invoke({"question": "q"}, thread("a"))
+    assert "report" in graph.invoke({"question": "q", "review_plan": False}, thread("b"))
+
+
+def test_resuming_the_review_does_not_call_the_planner_again():
+    class CountingLLM(ScriptedLLM):
+        plans = 0
+
+        def plan(self, question, max_subquestions):
+            CountingLLM.plans += 1
+            return super().plan(question, max_subquestions)
+
+    graph = build_graph(CountingLLM(plan=["alpha"]), corpus_search(), checkpointer=InMemorySaver())
+    graph.invoke({"question": "q", "review_plan": True}, thread())
+    graph.invoke(Command(resume={"approve": True}), thread())
+    assert CountingLLM.plans == 1
