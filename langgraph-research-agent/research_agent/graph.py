@@ -9,9 +9,10 @@
 from __future__ import annotations
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 
-from .checkpoint import build_checkpointer
+from .checkpoint import build_checkpointer, serializer
 
 from .config import Settings
 from .fetch import PageFetcher
@@ -48,7 +49,8 @@ def build_graph(
     graph.add_edge("writer", "critic")
     graph.add_conditional_edges("critic", nodes.route_after_critic, ["writer", "researcher", "finalize"])
     graph.add_edge("finalize", END)
-    return graph.compile(checkpointer=checkpointer)
+    # Runs are always checkpointed: plan review and run status depend on it.
+    return graph.compile(checkpointer=checkpointer or InMemorySaver(serde=serializer()))
 
 
 def recursion_limit(settings: Settings) -> int:

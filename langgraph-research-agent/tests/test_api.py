@@ -55,7 +55,7 @@ class Boom:
         raise RuntimeError("secret internal detail")
 
     def stream(self, *args, **kwargs):
-        yield ("updates", {"planner": {"subquestions": ["a"]}})
+        yield {"planner": {"subquestions": ["a"]}}
         raise RuntimeError("secret internal detail")
 
 
@@ -98,7 +98,7 @@ def test_stream_shows_rewrites():
 def test_stream_reports_failures_as_an_error_event():
     client = TestClient(create_app(Settings(), Boom()))
     events = parse_sse(client.post("/research/stream", json={"question": "What is RAG?"}).text)
-    assert [e for e, _, _ in events] == ["node", "error"]
+    assert [e for e, _, _ in events] == ["run", "node", "error"]
     assert "secret" not in json.dumps(events)
 
 

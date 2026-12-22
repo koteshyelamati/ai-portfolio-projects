@@ -1,3 +1,5 @@
+import uuid
+
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
@@ -13,7 +15,8 @@ LONG = "This paragraph is clearly long enough to need a citation"
 
 
 def run(graph, question, settings=None):
-    return graph.invoke({"question": question}, {"recursion_limit": recursion_limit(settings or Settings())})
+    config = {"configurable": {"thread_id": uuid.uuid4().hex}, "recursion_limit": recursion_limit(settings or Settings())}
+    return graph.invoke({"question": question}, config)
 
 
 def corpus_search():

@@ -1,9 +1,27 @@
+import pytest
+
 from research_agent.config import Settings
 from research_agent.graph import build_graph
 from research_agent.llm import OfflineLLM
+from research_agent.nodes import PlanDecisionError
 from research_agent.search import OfflineSearch
-from research_agent.service import run, stream_events, summarize_update, to_result
+from research_agent.service import (
+    ACTIVE,
+    RunConflict,
+    RunNotFound,
+    decide_plan,
+    get_run,
+    resume,
+    run,
+    start,
+    stream_events,
+    stream_plan_decision,
+    summarize_update,
+    to_result,
+)
 from research_agent.state import Critique, Finding, Source
+
+from .fakes import ScriptedLLM
 
 
 def test_to_result_marks_cited_sources_and_unresolved_feedback():
@@ -43,3 +61,103 @@ def test_stream_ends_with_the_same_result_as_run():
     events = list(stream_events(graph, "What is RAG?", settings))
     assert events[-1][0] == "done"
     assert events[-1][1] == run(graph, "What is RAG?", settings).model_dump()
+
+
+# ------------------------------------------------------------ run lifecycle
+
+
+class FlakyWriterLLM(ScriptedLLM):
+    """Fails the first draft, as if the model API or the process went away mid-run."""
+
+    failures = 1
+
+    def write(self, *args, **kwargs):
+        if self.failures:
+            self.failures -= 1
+            raise ConnectionError("model API went away")
+        return super().write(*args, **kwargs)
+
+
+def offline_graph(llm=None, settings=None):
+    settings = settings or Settings()
+    return build_graph(llm or OfflineLLM(), OfflineSearch(), settings), settings
+
+
+def test_start_without_review_finishes_with_a_result():
+    graph, settings = offline_graph()
+    status = start(graph, "What is RAG?", settings)
+    assert status.status == "done"
+    assert status.result.approved is True
+    assert get_run(graph, status.run_id) == status
+
+
+def test_unknown_run_is_not_found():
+    graph, _ = offline_graph()
+    with pytest.raises(RunNotFound):
+        get_run(graph, "nope")
+
+
+def test_plan_review_round_trip():
+    graph, settings = offline_graph()
+    paused = start(graph, "What is RAG?", settings, review_plan=True)
+    assert paused.status == "awaiting_plan"
+    assert paused.result is None
+    assert paused.subquestions[0] == "What is RAG?"
+
+    with pytest.raises(PlanDecisionError):
+        decide_plan(graph, paused.run_id, {"subquestions": []}, settings)
+    assert get_run(graph, paused.run_id).status == "awaiting_plan"  # a bad answer keeps it paused
+
+    done = decide_plan(graph, paused.run_id, {"subquestions": ["What is a vector database?"]}, settings)
+    assert done.status == "done"
+    assert done.subquestions == ["What is a vector database?"]
+    assert any("vector-databases" in s.url for s in done.result.sources)
+
+    with pytest.raises(RunConflict, match="done"):
+        decide_plan(graph, paused.run_id, {"approve": True}, settings)
+
+
+def test_a_failed_run_is_interrupted_and_can_be_resumed():
+    graph, settings = offline_graph(FlakyWriterLLM())
+    with pytest.raises(ConnectionError):
+        start(graph, "What is RAG?", settings, run_id="crash-1")
+    stopped = get_run(graph, "crash-1")
+    assert stopped.status == "interrupted"
+    assert len(stopped.subquestions) == 3  # planning and research were checkpointed
+
+    done = resume(graph, "crash-1", settings)
+    assert done.status == "done"
+    assert "## Sources" in done.result.report
+    with pytest.raises(RunConflict, match="only interrupted"):
+        resume(graph, "crash-1", settings)
+
+
+def test_a_run_in_progress_reports_running_and_rejects_a_second_driver():
+    graph, settings = offline_graph(FlakyWriterLLM())
+    with pytest.raises(ConnectionError):
+        start(graph, "What is RAG?", settings, run_id="busy-1")
+    with ACTIVE.hold("busy-1"):
+        assert get_run(graph, "busy-1").status == "running"
+        with pytest.raises(RunConflict, match="running"):
+            resume(graph, "busy-1", settings)
+        with pytest.raises(RunConflict, match="in progress"):
+            start(graph, "What is RAG?", settings, run_id="busy-1")
+    assert get_run(graph, "busy-1").status == "interrupted"
+
+
+def test_streaming_pauses_with_a_plan_event_then_continues():
+    graph, settings = offline_graph()
+    events = list(stream_events(graph, "What is RAG?", settings, review_plan=True))
+    assert events[0][0] == "run"
+    run_id = events[0][1]["run_id"]
+    assert [e for e, _ in events] == ["run", "node", "plan"]
+    assert events[-1][1]["run_id"] == run_id
+
+    with pytest.raises(PlanDecisionError):
+        stream_plan_decision(graph, run_id, {"approve": False}, settings)  # raised before streaming
+
+    rest = list(stream_plan_decision(graph, run_id, {"subquestions": ["What is FastAPI?"]}, settings))
+    nodes = [d["node"] for e, d in rest if e == "node"]
+    assert nodes[0] == "review_plan" and rest[1][1]["subquestions"] == ["What is FastAPI?"]
+    assert nodes.count("researcher") == 1
+    assert rest[-1][0] == "done"
