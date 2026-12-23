@@ -5,12 +5,14 @@ from __future__ import annotations
 import threading
 import uuid
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from typing import Any, Iterator, Literal
 
 from langgraph.types import Command
 
 from pydantic import BaseModel
 
+from . import history
 from .config import Settings
 from .graph import recursion_limit
 from .nodes import apply_plan_decision, cited_numbers
@@ -138,6 +140,75 @@ def get_run(graph, run_id: str) -> RunStatus:
         subquestions=values.get("subquestions", []),
         result=to_result(values) if status == "done" else None,
     )
+
+
+class RunSummary(BaseModel):
+    """One row of the run history."""
+
+    run_id: str
+    status: RunState
+    question: str
+    created_at: datetime
+    updated_at: datetime
+    approved: bool | None = None  # only known once a run is done
+
+
+class RunPage(BaseModel):
+    runs: list[RunSummary]
+    next_cursor: str | None = None
+
+
+class BadCursor(ValueError):
+    pass
+
+
+def list_runs(graph, limit: int = 20, cursor: str | None = None) -> RunPage:
+    """Runs newest first; pass ``next_cursor`` back as ``cursor`` for the next page."""
+    if cursor is not None and not history.is_cursor(cursor):
+        raise BadCursor("cursor must be a next_cursor value from a previous page")
+    records = history.list_runs(graph.checkpointer, limit + 1, before=cursor)
+    page, more = records[:limit], len(records) > limit
+    runs = []
+    for record in page:
+        try:
+            status = get_run(graph, record.run_id)
+        except RunNotFound:  # deleted between the index read and now
+            continue
+        runs.append(
+            RunSummary(
+                run_id=record.run_id,
+                status=status.status,
+                question=status.question,
+                created_at=record.created_at,
+                updated_at=record.updated_at,
+                approved=status.result.approved if status.result else None,
+            )
+        )
+    return RunPage(runs=runs, next_cursor=page[-1].last_checkpoint if more else None)
+
+
+def delete_run(graph, run_id: str) -> None:
+    """Remove a run and all its checkpoints. Runs in progress can't be deleted."""
+    get_run(graph, run_id)  # 404 for unknown ids
+    with ACTIVE.hold(run_id):  # RunConflict while running; blocks a start meanwhile
+        graph.checkpointer.delete_thread(run_id)
+
+
+def prune_runs(graph, older_than: timedelta, now: datetime | None = None) -> list[str]:
+    """Delete runs not updated within ``older_than``; returns the deleted run ids.
+
+    Runs this process is executing are skipped, however old their last checkpoint.
+    """
+    cutoff = (now or datetime.now(timezone.utc)) - older_than
+    deleted = []
+    for record in history.runs_updated_before(graph.checkpointer, cutoff):
+        try:
+            with ACTIVE.hold(record.run_id):
+                graph.checkpointer.delete_thread(record.run_id)
+        except RunConflict:
+            continue
+        deleted.append(record.run_id)
+    return deleted
 
 
 def _start_input(question: str, review_plan: bool | None) -> dict:

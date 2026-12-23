@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 import logging
-from contextlib import contextmanager
-from typing import Annotated, Any, Iterator
+from contextlib import asynccontextmanager, contextmanager
+from datetime import timedelta
+from typing import Annotated, Any, AsyncIterator, Iterator
 
-from fastapi import Depends, FastAPI, HTTPException, Path, Request
+from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints
 
@@ -16,11 +17,16 @@ from .config import Settings
 from .graph import build_default_graph
 from .nodes import PlanDecisionError
 from .service import (
+    BadCursor,
     RunConflict,
     RunNotFound,
+    RunPage,
     RunStatus,
     decide_plan,
+    delete_run,
     get_run,
+    list_runs,
+    prune_runs,
     resume,
     start,
     stream_events,
@@ -55,9 +61,18 @@ class PlanDecision(BaseModel):
 
 def create_app(settings: Settings | None = None, graph: Any = None) -> FastAPI:
     settings = settings or Settings.from_env()
-    app = FastAPI(title="LangGraph research agent", version=__version__)
+    graph = graph if graph is not None else build_default_graph(settings)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        if settings.run_retention_days is not None:
+            deleted = prune_runs(graph, timedelta(days=settings.run_retention_days))
+            log.info("pruned %d run(s) idle for over %d day(s)", len(deleted), settings.run_retention_days)
+        yield
+
+    app = FastAPI(title="LangGraph research agent", version=__version__, lifespan=lifespan)
     app.state.settings = settings
-    app.state.graph = graph if graph is not None else build_default_graph(settings)
+    app.state.graph = graph
 
     def get_graph(request: Request):
         return request.app.state.graph
@@ -78,6 +93,15 @@ def create_app(settings: Settings | None = None, graph: Any = None) -> FastAPI:
         with errors_as_http():
             return start(graph, body.question, settings, review_plan=body.review_plan)
 
+    @app.get("/research", response_model=RunPage)
+    def research_history(
+        graph=Depends(get_graph),
+        limit: Annotated[int, Query(ge=1, le=100)] = 20,
+        cursor: Annotated[str | None, Query(max_length=64)] = None,
+    ) -> RunPage:
+        with errors_as_http():
+            return list_runs(graph, limit, cursor)
+
     @app.post("/research/stream")
     def research_stream(body: ResearchRequest, graph=Depends(get_graph)) -> StreamingResponse:
         return event_stream(stream_events(graph, body.question, settings, review_plan=body.review_plan))
@@ -86,6 +110,12 @@ def create_app(settings: Settings | None = None, graph: Any = None) -> FastAPI:
     def research_status(run_id: RunId, graph=Depends(get_graph)) -> RunStatus:
         with errors_as_http():
             return get_run(graph, run_id)
+
+    @app.delete("/research/{run_id}", status_code=204)
+    def research_delete(run_id: RunId, graph=Depends(get_graph)) -> Response:
+        with errors_as_http():
+            delete_run(graph, run_id)
+        return Response(status_code=204)
 
     @app.post("/research/{run_id}/plan", response_model=RunStatus)
     def research_plan(run_id: RunId, body: PlanDecision, graph=Depends(get_graph)) -> RunStatus:
@@ -115,6 +145,8 @@ def errors_as_http() -> Iterator[None]:
         raise HTTPException(status_code=404, detail="Unknown run id.") from None
     except RunConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
+    except BadCursor as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
     except PlanDecisionError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
     except HTTPException:

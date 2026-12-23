@@ -162,3 +162,50 @@ def test_resume_errors():
 def main_without_graph(argv):
     out, err = io.StringIO(), io.StringIO()
     return main(argv, settings=Settings(), out=out, err=err), out.getvalue(), err.getvalue()
+
+
+# ------------------------------------------------------------- stored runs
+def test_list_delete_and_prune_runs(tmp_path):
+    settings = Settings(checkpoint_db=str(tmp_path / "runs.db"))
+    graph = build_graph(ScriptedLLM(), OfflineSearch(), settings, checkpointer=sqlite_checkpointer(settings.checkpoint_db))
+    assert call(["--list-runs"], graph, settings) == (0, "no runs\n", "")
+    assert call(["What is RAG?"], graph, settings)[0] == 0
+    _, _, err = call(["What is LangGraph?", "--review-plan"], graph, settings, stdin="")
+    paused_id = err.split("run: ", 1)[1].split()[0]
+
+    code, out, _ = call(["--list-runs", "5"], graph, settings)
+    lines = out.strip().splitlines()
+    assert code == 0 and len(lines) == 2
+    assert lines[0].startswith(f"{paused_id}  awaiting_plan") and lines[0].endswith("What is LangGraph?")
+    assert "  done  " in lines[1] and lines[1].endswith("What is RAG?")
+
+    assert call(["--delete-run", paused_id], graph, settings) == (0, f"deleted {paused_id}\n", "")
+    code, _, err = call(["--delete-run", paused_id], graph, settings)
+    assert code == 1 and "unknown run id" in err
+    assert call(["--prune-runs", "1"], graph, settings)[1] == "deleted 0 run(s) not updated in 1 day(s)\n"
+    assert len(call(["--list-runs"], graph, settings)[1].splitlines()) == 1
+
+
+@pytest.mark.parametrize(
+    "argv, message",
+    [
+        (["--list-runs", "0"], "1 to 100"),
+        (["--prune-runs", "0"], "1 or more"),
+    ],
+)
+def test_run_management_validates_numbers(argv, message, tmp_path):
+    code, _, err = call(argv, settings=Settings(checkpoint_db=str(tmp_path / "r.db")))
+    assert code == 2 and message in err
+
+
+def test_run_management_needs_a_checkpoint_db():
+    out, err = io.StringIO(), io.StringIO()
+    assert main(["--list-runs"], settings=Settings(), out=out, err=err) == 2
+    assert "--checkpoint-db" in err.getvalue()
+
+
+def test_run_management_does_not_mix_with_research():
+    with pytest.raises(SystemExit):
+        call(["What is RAG?", "--list-runs"])
+    with pytest.raises(SystemExit):
+        call(["--list-runs", "--prune-runs", "3"])

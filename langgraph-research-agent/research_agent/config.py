@@ -19,6 +19,13 @@ def _int_env(name: str, default: int) -> int:
         raise ValueError(f"{name} must be an integer, got {raw!r}") from exc
 
 
+def _optional_int_env(name: str) -> int | None:
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return None
+    return _int_env(name, 0)
+
+
 def _bool_env(name: str, default: bool) -> bool:
     raw = os.getenv(name)
     if raw is None or raw.strip() == "":
@@ -46,6 +53,7 @@ class Settings:
     search_concurrency: int = 2  # searches in flight at once per process, across parallel researchers
     checkpoint_db: str | None = None  # SQLite file for run checkpoints; in-memory when None
     review_plan: bool = False  # default for runs that don't say whether to pause for plan review
+    run_retention_days: int | None = None  # prune runs idle this long at startup; keep forever when None
 
     def __post_init__(self) -> None:
         if self.llm_provider not in LLM_PROVIDERS:
@@ -62,6 +70,8 @@ class Settings:
             raise ValueError("max_revisions must be between 0 and 5")
         if not 1 <= self.search_concurrency <= 8:
             raise ValueError("search_concurrency must be between 1 and 8")
+        if self.run_retention_days is not None and not 1 <= self.run_retention_days <= 3650:
+            raise ValueError("run_retention_days must be between 1 and 3650")
         if self.http_timeout <= 0:
             raise ValueError("http_timeout must be positive")
         if self.checkpoint_db is not None and not self.checkpoint_db.strip():
@@ -86,4 +96,5 @@ class Settings:
             search_concurrency=_int_env("RESEARCH_SEARCH_CONCURRENCY", 2),
             checkpoint_db=(os.getenv("RESEARCH_CHECKPOINT_DB") or "").strip() or None,
             review_plan=_bool_env("RESEARCH_REVIEW_PLAN", False),
+            run_retention_days=_optional_int_env("RESEARCH_RUN_RETENTION_DAYS"),
         )

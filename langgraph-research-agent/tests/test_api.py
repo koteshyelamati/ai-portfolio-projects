@@ -172,3 +172,64 @@ def test_resume_continues_a_run_that_failed_part_way():
     assert res.status_code == 200
     assert res.json()["status"] == "done"
     assert client.post(f"/research/{run_id}/resume").status_code == 409
+
+
+# ------------------------------------------------------------------ run history
+def test_history_lists_runs_newest_first(client):
+    assert client.get("/research").json() == {"runs": [], "next_cursor": None}
+    first = client.post("/research", json={"question": "What is RAG?"}).json()
+    second = client.post("/research", json={"question": "What is LangGraph?", "review_plan": True}).json()
+
+    page = client.get("/research", params={"limit": 1}).json()
+    assert [(r["run_id"], r["status"]) for r in page["runs"]] == [(second["run_id"], "awaiting_plan")]
+    rest = client.get("/research", params={"limit": 1, "cursor": page["next_cursor"]}).json()
+    row = rest["runs"][0]
+    assert (row["run_id"], row["status"], row["approved"]) == (first["run_id"], "done", True)
+    assert row["question"] == "What is RAG?"
+    assert row["created_at"].endswith("Z") or row["created_at"].endswith("+00:00")
+    assert rest["next_cursor"] is None
+
+
+@pytest.mark.parametrize("params", [{"limit": 0}, {"limit": 101}, {"cursor": "page-2"}, {"cursor": "x" * 65}])
+def test_history_validates_paging(client, params):
+    assert client.get("/research", params=params).status_code == 422
+
+
+# ------------------------------------------------------------- delete and prune
+def test_delete_run_over_http(client):
+    run_id = client.post("/research", json={"question": "What is RAG?"}).json()["run_id"]
+    res = client.delete(f"/research/{run_id}")
+    assert res.status_code == 204 and res.content == b""
+    assert client.get(f"/research/{run_id}").status_code == 404
+    assert client.delete(f"/research/{run_id}").status_code == 404
+    assert client.get("/research").json()["runs"] == []
+
+
+def test_delete_refuses_a_run_in_progress(client):
+    from research_agent.service import ACTIVE
+
+    run_id = client.post("/research", json={"question": "What is RAG?", "review_plan": True}).json()["run_id"]
+    with ACTIVE.hold(run_id):
+        res = client.delete(f"/research/{run_id}")
+    assert res.status_code == 409
+    assert client.get(f"/research/{run_id}").status_code == 200
+
+
+def test_startup_prunes_runs_past_retention(monkeypatch):
+    from datetime import timedelta
+
+    from research_agent import service
+
+    settings = Settings(run_retention_days=7)
+    graph = build_graph(OfflineLLM(), OfflineSearch(), settings)
+    calls = []
+    monkeypatch.setattr("research_agent.api.prune_runs", lambda g, age: calls.append((g, age)) or [])
+    app = create_app(settings, graph)
+    assert calls == []  # nothing happens until the server starts
+    with TestClient(app):
+        assert calls == [(graph, timedelta(days=7))]
+
+    calls.clear()
+    with TestClient(create_app(Settings(), graph)):
+        assert calls == []  # no retention configured: runs are kept
+    assert service.list_runs(graph).runs == []
