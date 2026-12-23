@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 import uuid
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any, Iterator, Literal
 
 from langgraph.types import Command
@@ -185,6 +185,30 @@ def list_runs(graph, limit: int = 20, cursor: str | None = None) -> RunPage:
             )
         )
     return RunPage(runs=runs, next_cursor=page[-1].last_checkpoint if more else None)
+
+
+def delete_run(graph, run_id: str) -> None:
+    """Remove a run and all its checkpoints. Runs in progress can't be deleted."""
+    get_run(graph, run_id)  # 404 for unknown ids
+    with ACTIVE.hold(run_id):  # RunConflict while running; blocks a start meanwhile
+        graph.checkpointer.delete_thread(run_id)
+
+
+def prune_runs(graph, older_than: timedelta, now: datetime | None = None) -> list[str]:
+    """Delete runs not updated within ``older_than``; returns the deleted run ids.
+
+    Runs this process is executing are skipped, however old their last checkpoint.
+    """
+    cutoff = (now or datetime.now(timezone.utc)) - older_than
+    deleted = []
+    for record in history.runs_updated_before(graph.checkpointer, cutoff):
+        try:
+            with ACTIVE.hold(record.run_id):
+                graph.checkpointer.delete_thread(record.run_id)
+        except RunConflict:
+            continue
+        deleted.append(record.run_id)
+    return deleted
 
 
 def _start_input(question: str, review_plan: bool | None) -> dict:

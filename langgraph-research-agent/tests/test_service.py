@@ -177,3 +177,44 @@ def test_list_runs_rejects_made_up_cursors():
     with pytest.raises(service.BadCursor):
         service.list_runs(graph, cursor="page-2")
     assert service.list_runs(graph).runs == []
+
+
+# ------------------------------------------------------------- delete and prune
+def test_delete_run():
+    settings = Settings()
+    graph = build_graph(OfflineLLM(), OfflineSearch(), settings)
+    done = service.start(graph, "What is RAG?", settings)
+    service.delete_run(graph, done.run_id)
+    with pytest.raises(RunNotFound):
+        get_run(graph, done.run_id)
+    with pytest.raises(RunNotFound):
+        service.delete_run(graph, done.run_id)
+
+
+def test_running_runs_are_never_deleted_or_pruned():
+    from datetime import timedelta
+
+    settings = Settings()
+    graph = build_graph(OfflineLLM(), OfflineSearch(), settings)
+    paused = service.start(graph, "What is RAG?", settings, review_plan=True)
+    with ACTIVE.hold(paused.run_id):
+        with pytest.raises(RunConflict):
+            service.delete_run(graph, paused.run_id)
+        assert service.prune_runs(graph, timedelta(0)) == []
+    assert get_run(graph, paused.run_id).status == "awaiting_plan"
+
+
+def test_prune_runs_only_removes_runs_older_than_the_cutoff():
+    from datetime import datetime, timedelta, timezone
+
+    settings = Settings()
+    graph = build_graph(OfflineLLM(), OfflineSearch(), settings)
+    old = service.start(graph, "What is RAG?", settings)
+    new = service.start(graph, "What is LangGraph?", settings)
+    new_record = next(r for r in service.history.list_runs(graph.checkpointer, 10) if r.run_id == new.run_id)
+
+    # "now" is a day after the newer run, and the window is a day: only the older run is out.
+    now = new_record.updated_at + timedelta(days=1)
+    assert service.prune_runs(graph, timedelta(days=1), now=now) == [old.run_id]
+    assert [r.run_id for r in service.list_runs(graph).runs] == [new.run_id]
+    assert service.prune_runs(graph, timedelta(days=30), now=datetime.now(timezone.utc)) == []
