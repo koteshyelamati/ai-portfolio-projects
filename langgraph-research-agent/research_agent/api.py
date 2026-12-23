@@ -7,7 +7,7 @@ import logging
 from contextlib import contextmanager
 from typing import Annotated, Any, Iterator
 
-from fastapi import Depends, FastAPI, HTTPException, Path, Request
+from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints
 
@@ -16,11 +16,14 @@ from .config import Settings
 from .graph import build_default_graph
 from .nodes import PlanDecisionError
 from .service import (
+    BadCursor,
     RunConflict,
     RunNotFound,
+    RunPage,
     RunStatus,
     decide_plan,
     get_run,
+    list_runs,
     resume,
     start,
     stream_events,
@@ -78,6 +81,15 @@ def create_app(settings: Settings | None = None, graph: Any = None) -> FastAPI:
         with errors_as_http():
             return start(graph, body.question, settings, review_plan=body.review_plan)
 
+    @app.get("/research", response_model=RunPage)
+    def research_history(
+        graph=Depends(get_graph),
+        limit: Annotated[int, Query(ge=1, le=100)] = 20,
+        cursor: Annotated[str | None, Query(max_length=64)] = None,
+    ) -> RunPage:
+        with errors_as_http():
+            return list_runs(graph, limit, cursor)
+
     @app.post("/research/stream")
     def research_stream(body: ResearchRequest, graph=Depends(get_graph)) -> StreamingResponse:
         return event_stream(stream_events(graph, body.question, settings, review_plan=body.review_plan))
@@ -115,6 +127,8 @@ def errors_as_http() -> Iterator[None]:
         raise HTTPException(status_code=404, detail="Unknown run id.") from None
     except RunConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
+    except BadCursor as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
     except PlanDecisionError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
     except HTTPException:

@@ -172,3 +172,24 @@ def test_resume_continues_a_run_that_failed_part_way():
     assert res.status_code == 200
     assert res.json()["status"] == "done"
     assert client.post(f"/research/{run_id}/resume").status_code == 409
+
+
+# ------------------------------------------------------------------ run history
+def test_history_lists_runs_newest_first(client):
+    assert client.get("/research").json() == {"runs": [], "next_cursor": None}
+    first = client.post("/research", json={"question": "What is RAG?"}).json()
+    second = client.post("/research", json={"question": "What is LangGraph?", "review_plan": True}).json()
+
+    page = client.get("/research", params={"limit": 1}).json()
+    assert [(r["run_id"], r["status"]) for r in page["runs"]] == [(second["run_id"], "awaiting_plan")]
+    rest = client.get("/research", params={"limit": 1, "cursor": page["next_cursor"]}).json()
+    row = rest["runs"][0]
+    assert (row["run_id"], row["status"], row["approved"]) == (first["run_id"], "done", True)
+    assert row["question"] == "What is RAG?"
+    assert row["created_at"].endswith("Z") or row["created_at"].endswith("+00:00")
+    assert rest["next_cursor"] is None
+
+
+@pytest.mark.parametrize("params", [{"limit": 0}, {"limit": 101}, {"cursor": "page-2"}, {"cursor": "x" * 65}])
+def test_history_validates_paging(client, params):
+    assert client.get("/research", params=params).status_code == 422
