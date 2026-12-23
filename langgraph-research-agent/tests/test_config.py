@@ -15,6 +15,7 @@ ENV_VARS = [
     "RESEARCH_CHECKPOINT_DB",
     "RESEARCH_REVIEW_PLAN",
     "RESEARCH_SEARCH_CONCURRENCY",
+    "RESEARCH_RUN_RETENTION_DAYS",
 ]
 
 
@@ -98,4 +99,16 @@ def test_search_concurrency(monkeypatch):
     for bad in ("0", "9"):
         monkeypatch.setenv("RESEARCH_SEARCH_CONCURRENCY", bad)
         with pytest.raises(ValueError, match="search_concurrency"):
+            Settings.from_env()
+
+
+def test_run_retention(monkeypatch):
+    assert Settings.from_env().run_retention_days is None
+    monkeypatch.setenv("RESEARCH_RUN_RETENTION_DAYS", " ")
+    assert Settings.from_env().run_retention_days is None
+    monkeypatch.setenv("RESEARCH_RUN_RETENTION_DAYS", "30")
+    assert Settings.from_env().run_retention_days == 30
+    for bad, match in (("0", "run_retention_days"), ("3651", "run_retention_days"), ("a week", "integer")):
+        monkeypatch.setenv("RESEARCH_RUN_RETENTION_DAYS", bad)
+        with pytest.raises(ValueError, match=match):
             Settings.from_env()
