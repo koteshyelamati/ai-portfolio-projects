@@ -1,4 +1,5 @@
 import pytest
+from research_agent import service
 
 from research_agent.config import Settings
 from research_agent.graph import build_graph
@@ -149,3 +150,30 @@ def test_streaming_pauses_with_a_plan_event_then_continues():
     assert nodes[0] == "review_plan" and rest[1][1]["subquestions"] == ["What is FastAPI?"]
     assert nodes.count("researcher") == 1
     assert rest[-1][0] == "done"
+
+
+# ------------------------------------------------------------------ run history
+def test_list_runs_pages_newest_first_with_status():
+    settings = Settings()
+    graph = build_graph(OfflineLLM(), OfflineSearch(), settings)
+    done = service.start(graph, "What is RAG?", settings, review_plan=False)
+    paused = service.start(graph, "What is LangGraph?", settings, review_plan=True)
+
+    page = service.list_runs(graph, limit=1)
+    assert [r.run_id for r in page.runs] == [paused.run_id]
+    assert page.runs[0].status == "awaiting_plan"
+    assert page.runs[0].question == "What is LangGraph?"
+    assert page.runs[0].approved is None
+    assert page.next_cursor is not None
+
+    rest = service.list_runs(graph, limit=1, cursor=page.next_cursor)
+    assert [(r.run_id, r.status, r.approved) for r in rest.runs] == [(done.run_id, "done", True)]
+    assert rest.next_cursor is None
+    assert rest.runs[0].created_at <= rest.runs[0].updated_at
+
+
+def test_list_runs_rejects_made_up_cursors():
+    graph = build_graph(OfflineLLM(), OfflineSearch(), Settings())
+    with pytest.raises(service.BadCursor):
+        service.list_runs(graph, cursor="page-2")
+    assert service.list_runs(graph).runs == []

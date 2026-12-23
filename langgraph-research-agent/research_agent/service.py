@@ -5,12 +5,14 @@ from __future__ import annotations
 import threading
 import uuid
 from contextlib import contextmanager
+from datetime import datetime
 from typing import Any, Iterator, Literal
 
 from langgraph.types import Command
 
 from pydantic import BaseModel
 
+from . import history
 from .config import Settings
 from .graph import recursion_limit
 from .nodes import apply_plan_decision, cited_numbers
@@ -138,6 +140,51 @@ def get_run(graph, run_id: str) -> RunStatus:
         subquestions=values.get("subquestions", []),
         result=to_result(values) if status == "done" else None,
     )
+
+
+class RunSummary(BaseModel):
+    """One row of the run history."""
+
+    run_id: str
+    status: RunState
+    question: str
+    created_at: datetime
+    updated_at: datetime
+    approved: bool | None = None  # only known once a run is done
+
+
+class RunPage(BaseModel):
+    runs: list[RunSummary]
+    next_cursor: str | None = None
+
+
+class BadCursor(ValueError):
+    pass
+
+
+def list_runs(graph, limit: int = 20, cursor: str | None = None) -> RunPage:
+    """Runs newest first; pass ``next_cursor`` back as ``cursor`` for the next page."""
+    if cursor is not None and not history.is_cursor(cursor):
+        raise BadCursor("cursor must be a next_cursor value from a previous page")
+    records = history.list_runs(graph.checkpointer, limit + 1, before=cursor)
+    page, more = records[:limit], len(records) > limit
+    runs = []
+    for record in page:
+        try:
+            status = get_run(graph, record.run_id)
+        except RunNotFound:  # deleted between the index read and now
+            continue
+        runs.append(
+            RunSummary(
+                run_id=record.run_id,
+                status=status.status,
+                question=status.question,
+                created_at=record.created_at,
+                updated_at=record.updated_at,
+                approved=status.result.approved if status.result else None,
+            )
+        )
+    return RunPage(runs=runs, next_cursor=page[-1].last_checkpoint if more else None)
 
 
 def _start_input(question: str, review_plan: bool | None) -> dict:
