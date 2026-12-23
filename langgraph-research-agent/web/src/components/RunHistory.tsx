@@ -51,7 +51,13 @@ export function RunHistory({ runs, selected, loading, error, hasMore, onOpen, on
       <ul>
         {runs.map((r) => (
           <li key={r.run_id} className={r.run_id === selected ? "selected" : undefined}>
-            <button type="button" className="run" onClick={() => onOpen(r.run_id)} aria-current={r.run_id === selected || undefined}>
+            <button
+              type="button"
+              className="run"
+              title={r.question}
+              onClick={() => onOpen(r.run_id)}
+              aria-current={r.run_id === selected || undefined}
+            >
               <span className="q">{r.question}</span>
               <span className="sub">
                 <span className={`status status-${r.status}`}>{STATUS_LABEL[r.status]}</span> {when(r.updated_at)}
