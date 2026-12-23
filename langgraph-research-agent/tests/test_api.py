@@ -248,3 +248,28 @@ def test_resume_over_sse():
 
     assert client.post(f"/research/{run_id}/resume/stream").status_code == 409
     assert client.post("/research/" + "0" * 32 + "/resume/stream").status_code == 404
+
+
+# ------------------------------------------------------------------ web UI
+def test_serves_the_built_web_ui_next_to_the_api(tmp_path):
+    (tmp_path / "index.html").write_text("<!doctype html><title>Research agent</title>")
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets" / "app.js").write_text("console.log(1)")
+    settings = Settings(web_dir=str(tmp_path))
+    client = TestClient(create_app(settings, build_graph(OfflineLLM(), OfflineSearch(), settings)))
+
+    page = client.get("/", params={"run": "abc"})
+    assert page.status_code == 200 and "Research agent" in page.text
+    assert client.get("/assets/app.js").text == "console.log(1)"
+    assert client.get("/health").json()["status"] == "ok"  # API routes still win
+    assert client.get("/research").json() == {"runs": [], "next_cursor": None}
+    assert client.get("/nope.js").status_code == 404
+
+
+def test_web_dir_must_hold_a_build(tmp_path):
+    with pytest.raises(ValueError, match="npm run build"):
+        create_app(Settings(web_dir=str(tmp_path)), build_graph(OfflineLLM(), OfflineSearch(), Settings()))
+
+
+def test_no_web_ui_by_default(client):
+    assert client.get("/").status_code == 404

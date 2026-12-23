@@ -6,10 +6,12 @@ import json
 import logging
 from contextlib import asynccontextmanager, contextmanager
 from datetime import timedelta
+from pathlib import Path as FilePath
 from typing import Annotated, Any, AsyncIterator, Iterator
 
 from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request, Response
 from fastapi.responses import StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints
 
 from . import __version__
@@ -140,7 +142,17 @@ def create_app(settings: Settings | None = None, graph: Any = None) -> FastAPI:
             events = stream_resume(graph, run_id, settings)
         return event_stream(events)
 
+    if settings.web_dir is not None:
+        mount_web_ui(app, settings.web_dir)
     return app
+
+
+def mount_web_ui(app: FastAPI, web_dir: str) -> None:
+    """Serve the built UI at ``/``, after the API routes so those always win."""
+    root = FilePath(web_dir)
+    if not (root / "index.html").is_file():
+        raise ValueError(f"RESEARCH_WEB_DIR={web_dir!r} has no index.html; run `npm run build` in web/ first")
+    app.mount("/", StaticFiles(directory=root, html=True), name="web")
 
 
 @contextmanager
