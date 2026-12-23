@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 import logging
-from contextlib import contextmanager
-from typing import Annotated, Any, Iterator
+from contextlib import asynccontextmanager, contextmanager
+from datetime import timedelta
+from typing import Annotated, Any, AsyncIterator, Iterator
 
-from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints
 
@@ -22,8 +23,10 @@ from .service import (
     RunPage,
     RunStatus,
     decide_plan,
+    delete_run,
     get_run,
     list_runs,
+    prune_runs,
     resume,
     start,
     stream_events,
@@ -58,9 +61,18 @@ class PlanDecision(BaseModel):
 
 def create_app(settings: Settings | None = None, graph: Any = None) -> FastAPI:
     settings = settings or Settings.from_env()
-    app = FastAPI(title="LangGraph research agent", version=__version__)
+    graph = graph if graph is not None else build_default_graph(settings)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        if settings.run_retention_days is not None:
+            deleted = prune_runs(graph, timedelta(days=settings.run_retention_days))
+            log.info("pruned %d run(s) idle for over %d day(s)", len(deleted), settings.run_retention_days)
+        yield
+
+    app = FastAPI(title="LangGraph research agent", version=__version__, lifespan=lifespan)
     app.state.settings = settings
-    app.state.graph = graph if graph is not None else build_default_graph(settings)
+    app.state.graph = graph
 
     def get_graph(request: Request):
         return request.app.state.graph
@@ -98,6 +110,12 @@ def create_app(settings: Settings | None = None, graph: Any = None) -> FastAPI:
     def research_status(run_id: RunId, graph=Depends(get_graph)) -> RunStatus:
         with errors_as_http():
             return get_run(graph, run_id)
+
+    @app.delete("/research/{run_id}", status_code=204)
+    def research_delete(run_id: RunId, graph=Depends(get_graph)) -> Response:
+        with errors_as_http():
+            delete_run(graph, run_id)
+        return Response(status_code=204)
 
     @app.post("/research/{run_id}/plan", response_model=RunStatus)
     def research_plan(run_id: RunId, body: PlanDecision, graph=Depends(get_graph)) -> RunStatus:
