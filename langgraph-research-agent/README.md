@@ -60,6 +60,12 @@ Things worth knowing:
   several workers, route a run's requests to one of them. The state's pydantic models are
   registered with the checkpoint serializer, which LangGraph 1.3 requires to read them back
   without warnings.
+- **History reads the index, not the blobs.** `GET /research` lists threads straight from the
+  checkpoint store (one grouped SQL query on SQLite) and takes created/updated times from the
+  uuid6 checkpoint ids, so listing doesn't deserialize every saved step. Pages are newest first
+  and the cursor is the last row's newest checkpoint id. `RESEARCH_RUN_RETENTION_DAYS` deletes runs
+  idle longer than that when the API starts (or on demand with `--prune-runs`); a run this process
+  is executing is never deleted.
 - **Search providers are polite.** At most `RESEARCH_SEARCH_CONCURRENCY` searches (default 2) are
   in flight per process, however many researchers run in parallel; a slot is held through
   retries. 429/5xx, connection errors and MediaWiki's HTTP-200 `search-too-busy` replies are
@@ -113,6 +119,16 @@ python -m research_agent --resume 5d0c7c0f6b3a4c1e9d7e2f8a1b4c6d90 --checkpoint-
 
 A run that fails part-way prints the `--resume` command (when a checkpoint file is in use).
 
+Stored runs can be listed, deleted and pruned:
+
+```bash
+python -m research_agent --list-runs 5 --checkpoint-db runs.db
+# 1cfbc260eb48458bb9d1fdaa4b8149f1  awaiting_plan  2026-12-23 20:48  How does LangGraph checkpointing work?
+# 42401f33198446369a7dd7b2ebd1d103  done           2026-12-23 20:47  What is RAG?
+python -m research_agent --delete-run 1cfbc260eb48458bb9d1fdaa4b8149f1 --checkpoint-db runs.db
+python -m research_agent --prune-runs 30 --checkpoint-db runs.db   # runs idle for 30+ days
+```
+
 ### API
 
 ```bash
@@ -124,7 +140,9 @@ uvicorn research_agent.api:create_app --factory --port 8000
 | `GET /health` | Status and configured providers |
 | `POST /research` | `{"question": "...", "review_plan": false}` (question 3–500 chars; `review_plan` defaults to `RESEARCH_REVIEW_PLAN`) → a run: `{run_id, status, question, subquestions, result}`; `result` (report, answer, numbered sources with `cited`, `approved`, `revisions`) is set once `status` is `done` |
 | `POST /research/stream` | Same input; Server-Sent Events: `run` (the id), one `node` event per step, then `done` with the result, `plan` if the run paused for review, or `error` |
+| `GET /research?limit=20&cursor=…` | Run history, newest first: `{runs: [{run_id, status, question, created_at, updated_at, approved}], next_cursor}`; `limit` 1–100; pass `next_cursor` back as `cursor` for the next page (422 for anything else) |
 | `GET /research/{run_id}` | The run's status (and result when done); 404 for unknown ids |
+| `DELETE /research/{run_id}` | Delete the run and its checkpoints: 204; 404 unknown, 409 while it is running |
 | `POST /research/{run_id}/plan` | `{"approve": true}` or `{"subquestions": ["...", "..."]}` → continues the run and returns it; 409 unless the run is `awaiting_plan`, 422 for an empty or invalid plan (the run stays paused) |
 | `POST /research/{run_id}/plan/stream` | Same, streamed as SSE; errors are returned as HTTP statuses before the stream starts |
 | `POST /research/{run_id}/resume` | Continue an `interrupted` run from its last checkpoint; 409 otherwise |
@@ -180,6 +198,7 @@ are logged server-side.
 | `RESEARCH_SEARCH_CONCURRENCY` | `2` | 1–8 searches in flight at once per process (Wikipedia/Tavily) |
 | `RESEARCH_CHECKPOINT_DB` | _(unset)_ | SQLite file for run checkpoints (created on first use); unset keeps runs in memory: lost on restart, and the API keeps every run until then, so set it for a long-running server |
 | `RESEARCH_REVIEW_PLAN` | `false` | Default for runs that don't set `review_plan`: pause after planning for approval |
+| `RESEARCH_RUN_RETENTION_DAYS` | _(unset)_ | 1–3650: when the API starts, delete runs not updated in that many days; unset keeps runs forever |
 
 Invalid values fail at startup with a message naming the variable. See `.env.example`.
 
@@ -218,13 +237,14 @@ templates". Both are fixed, and CI now fails if either score drops below 0.95.
 research_agent/
   config.py   settings from env
   checkpoint.py  SQLite / in-memory checkpointers with the state types registered
+  history.py  run index, paging, retention straight from the checkpoint store
   state.py    typed state, Source/Finding/Critique, source reducer
   llm.py      LLM interface: OfflineLLM, ChatModelLLM (any LangChain chat model)
   search.py   OfflineSearch, WikipediaSearch, TavilySearch, retries
   fetch.py    public-address checks, HTML → text, chunking
   nodes.py    planner, review_plan, researcher, writer, critic, finalize, citation checks
   graph.py    StateGraph wiring
-  service.py  run lifecycle (start, status, plan decisions, resume) and progress events
+  service.py  run lifecycle (start, status, history, plan decisions, resume, delete, prune) and progress events
   api.py      FastAPI app with SSE
   cli.py      command line
   evaluate.py citation precision/recall over evals/questions.json
@@ -236,14 +256,14 @@ research_agent/
 python -m pytest -q
 ```
 
-166 tests, all offline: HTTP adapters use `httpx.MockTransport`, graph tests use a scripted
+194 tests, all offline: HTTP adapters use `httpx.MockTransport`, graph tests use a scripted
 LLM to cover approval, rewrites, broken citations, follow-up research, the revision guard and
 search outages; run tests cover plan review, a run surviving a new SQLite connection, and
-resuming after a mid-run failure without redoing research, and the search concurrency cap. CI
+resuming after a mid-run failure without redoing research, run history paging and pruning on
+in-memory, SQLite and generic checkpointers, and the search concurrency cap. CI
 runs them, plus the citation evaluation, on Python 3.11–3.13 (`.github/workflows/research-agent.yml`).
 
 ## Next
 
 - A React page on top of `/research/stream` with plan review
-- `GET /research` run history from the checkpoint database
 - Evaluation cases for live Wikipedia search, scored on stable article URLs
