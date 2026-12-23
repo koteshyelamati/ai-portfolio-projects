@@ -233,3 +233,18 @@ def test_startup_prunes_runs_past_retention(monkeypatch):
     with TestClient(create_app(Settings(), graph)):
         assert calls == []  # no retention configured: runs are kept
     assert service.list_runs(graph).runs == []
+
+
+def test_resume_over_sse():
+    settings = Settings()
+    client = TestClient(create_app(settings, build_graph(FlakyWriterLLM(), OfflineSearch(), settings)))
+    run_id = parse_sse(client.post("/research/stream", json={"question": "What is RAG?"}).text)[0][2]["run_id"]
+
+    events = parse_sse(client.post(f"/research/{run_id}/resume/stream").text)
+    assert events[0] == ("run", 0, {"run_id": run_id})
+    nodes = [d["node"] for e, _, d in events if e == "node"]
+    assert "planner" not in nodes and "researcher" not in nodes  # finished steps aren't redone
+    assert nodes[0] == "writer" and events[-1][0] == "done"
+
+    assert client.post(f"/research/{run_id}/resume/stream").status_code == 409
+    assert client.post("/research/" + "0" * 32 + "/resume/stream").status_code == 404

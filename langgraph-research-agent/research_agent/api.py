@@ -31,6 +31,7 @@ from .service import (
     start,
     stream_events,
     stream_plan_decision,
+    stream_resume,
 )
 
 log = logging.getLogger(__name__)
@@ -132,6 +133,12 @@ def create_app(settings: Settings | None = None, graph: Any = None) -> FastAPI:
     def research_resume(run_id: RunId, graph=Depends(get_graph)) -> RunStatus:
         with errors_as_http():
             return resume(graph, run_id, settings)
+
+    @app.post("/research/{run_id}/resume/stream")
+    def research_resume_stream(run_id: RunId, graph=Depends(get_graph)) -> StreamingResponse:
+        with errors_as_http():  # 404/409 before streaming starts
+            events = stream_resume(graph, run_id, settings)
+        return event_stream(events)
 
     return app
 
