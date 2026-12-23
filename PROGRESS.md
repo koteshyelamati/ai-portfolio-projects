@@ -3,8 +3,9 @@
 ## Active project
 
 **langgraph-research-agent** — 🚧 in progress (started 2026-12-21). Graph, search, page fetching,
-SSE API, CLI, SQLite-checkpointed runs with plan review and resume, search concurrency cap and an
-offline citation evaluation in CI are done; a React UI and run history are next.
+SSE API, CLI, SQLite-checkpointed runs with plan review and resume, run history / delete /
+retention, a React web UI (live progress, plan editing, cited report, history) and an offline
+citation evaluation in CI are done; only live evaluation cases remain.
 
 **react-lambda-dashboard** — ✅ complete (2026-12-20). Deploy workflow is in place but skipped
 until `DASHBOARD_DEPLOY_ROLE_ARN` is set (see `react-lambda-dashboard/deploy/DEPLOY.md`).
@@ -13,15 +14,34 @@ until `DASHBOARD_DEPLOY_ROLE_ARN` is set (see `react-lambda-dashboard/deploy/DEP
 
 ## Next steps
 
-1. React page on top of `/research/stream`: live progress, plan review form (approve / edit
-   sub-questions via `/research/{id}/plan/stream`), report with clickable citations
-2. `GET /research` run history from the checkpoint DB (list threads, newest first, with status);
-   a retention setting to prune old runs (see langgraph #7644 for SQLite deletes upstream)
-3. Live evaluation cases (Wikipedia article URLs) run on demand, not in CI; live runs from this
-   environment are still often rate-limited (HTTP 429 / `search-too-busy`)
-4. Then mark the research agent complete and start `s3-glue-pipeline`
+1. Live evaluation cases (Wikipedia article URLs) run on demand with
+   `python -m research_agent.evaluate --live`, not in CI; live runs from this environment are often
+   rate-limited (HTTP 429 / `search-too-busy`), so record partial results rather than failing
+2. Then mark the research agent complete and start `s3-glue-pipeline` (Python, S3, Glue job
+   with local PySpark/moto tests, CloudFormation/SAM)
+3. Optional UI follow-ups: show live progress when reopening a run that is running elsewhere
+   (poll `GET /research/{id}`), a Playwright smoke test in CI against uvicorn serving the build
 
 ## Run history
+
+### 2026-12-23 — langgraph-research-agent: run history, retention and the React web UI
+- Issues: #58 (`GET /research` history), #59 (delete + retention), #60 (UI: ask, progress, cited report), #61 (UI: plan review, history, resume), #62 (UI CI, `RESEARCH_WEB_DIR`, docs)
+- PR #63 (history): `history.py` indexes threads with one grouped SQL query on SQLite (storage
+  dict in memory, `checkpointer.list` fallback) and decodes created/updated times from the uuid6
+  checkpoint ids, so no blobs are read. `GET /research?limit&cursor` (cursor = last row's newest
+  checkpoint id, made-up cursors 422), `DELETE /research/{id}` (204/404/409),
+  `RESEARCH_RUN_RETENTION_DAYS` pruning at startup (never a run in progress), CLI `--list-runs`,
+  `--delete-run`, `--prune-runs`. 194 tests (was 166); smoke-tested against a real SQLite file.
+- PR #64 (web UI): `web/` React 19 + TS + Vite. SSE read from `fetch` bodies (streaming endpoints
+  are POSTs), typed client with FastAPI `detail` normalisation, run reducer, live timeline, plan
+  review form, report with `[n]` → source links, run history with load more / resume / delete,
+  `?run=` URL state. Backend: `/research/{id}/resume/stream`, `RESEARCH_WEB_DIR` serves the build.
+  `research-agent-web` CI. Web 38 tests, Python 199. Integration test caught a rejected plan
+  edit (422) discarding the user's edits (form unmounted while the request was in flight) —
+  fixed. Chromium check against uvicorn serving the build: edited plan → 3 researchers → approved
+  report, citation jump, reopen by URL, no console errors.
+- OPEN_SOURCE_IDEAS.md: added c2siorg/dataloom #880 (FastAPI 422 arrays in a React toast);
+  GitHub issue pages couldn't be re-checked today (fetch limit)
 
 ### 2026-12-22 — langgraph-research-agent: checkpointed runs, plan review, resume, evaluation
 - Issues: #50 (SQLite checkpointer), #51 (plan review with `interrupt()`), #52 (run endpoints + CLI), #53 (search concurrency), #54 (evaluation set), #55 (docs)
