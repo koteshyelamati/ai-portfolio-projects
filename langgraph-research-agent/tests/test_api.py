@@ -233,3 +233,43 @@ def test_startup_prunes_runs_past_retention(monkeypatch):
     with TestClient(create_app(Settings(), graph)):
         assert calls == []  # no retention configured: runs are kept
     assert service.list_runs(graph).runs == []
+
+
+def test_resume_over_sse():
+    settings = Settings()
+    client = TestClient(create_app(settings, build_graph(FlakyWriterLLM(), OfflineSearch(), settings)))
+    run_id = parse_sse(client.post("/research/stream", json={"question": "What is RAG?"}).text)[0][2]["run_id"]
+
+    events = parse_sse(client.post(f"/research/{run_id}/resume/stream").text)
+    assert events[0] == ("run", 0, {"run_id": run_id})
+    nodes = [d["node"] for e, _, d in events if e == "node"]
+    assert "planner" not in nodes and "researcher" not in nodes  # finished steps aren't redone
+    assert nodes[0] == "writer" and events[-1][0] == "done"
+
+    assert client.post(f"/research/{run_id}/resume/stream").status_code == 409
+    assert client.post("/research/" + "0" * 32 + "/resume/stream").status_code == 404
+
+
+# ------------------------------------------------------------------ web UI
+def test_serves_the_built_web_ui_next_to_the_api(tmp_path):
+    (tmp_path / "index.html").write_text("<!doctype html><title>Research agent</title>")
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets" / "app.js").write_text("console.log(1)")
+    settings = Settings(web_dir=str(tmp_path))
+    client = TestClient(create_app(settings, build_graph(OfflineLLM(), OfflineSearch(), settings)))
+
+    page = client.get("/", params={"run": "abc"})
+    assert page.status_code == 200 and "Research agent" in page.text
+    assert client.get("/assets/app.js").text == "console.log(1)"
+    assert client.get("/health").json()["status"] == "ok"  # API routes still win
+    assert client.get("/research").json() == {"runs": [], "next_cursor": None}
+    assert client.get("/nope.js").status_code == 404
+
+
+def test_web_dir_must_hold_a_build(tmp_path):
+    with pytest.raises(ValueError, match="npm run build"):
+        create_app(Settings(web_dir=str(tmp_path)), build_graph(OfflineLLM(), OfflineSearch(), Settings()))
+
+
+def test_no_web_ui_by_default(client):
+    assert client.get("/").status_code == 404

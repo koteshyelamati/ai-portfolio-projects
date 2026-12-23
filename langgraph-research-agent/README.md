@@ -129,6 +129,19 @@ python -m research_agent --delete-run 1cfbc260eb48458bb9d1fdaa4b8149f1 --checkpo
 python -m research_agent --prune-runs 30 --checkpoint-db runs.db   # runs idle for 30+ days
 ```
 
+### Web UI
+
+A React page over the streaming API: live progress, plan review, a report with clickable
+citations and the run history. See [web/README.md](web/README.md).
+
+![Research agent web UI](web/docs/screenshot.png)
+
+```bash
+cd web && npm ci && npm run build && cd ..
+RESEARCH_WEB_DIR=web/dist RESEARCH_CHECKPOINT_DB=runs.db \
+  uvicorn research_agent.api:create_app --factory --port 8000   # UI at http://localhost:8000
+```
+
 ### API
 
 ```bash
@@ -146,6 +159,7 @@ uvicorn research_agent.api:create_app --factory --port 8000
 | `POST /research/{run_id}/plan` | `{"approve": true}` or `{"subquestions": ["...", "..."]}` → continues the run and returns it; 409 unless the run is `awaiting_plan`, 422 for an empty or invalid plan (the run stays paused) |
 | `POST /research/{run_id}/plan/stream` | Same, streamed as SSE; errors are returned as HTTP statuses before the stream starts |
 | `POST /research/{run_id}/resume` | Continue an `interrupted` run from its last checkpoint; 409 otherwise |
+| `POST /research/{run_id}/resume/stream` | Same, streamed as SSE (404/409 before the stream starts) |
 
 ```bash
 curl -N -X POST localhost:8000/research/stream \
@@ -198,6 +212,7 @@ are logged server-side.
 | `RESEARCH_SEARCH_CONCURRENCY` | `2` | 1–8 searches in flight at once per process (Wikipedia/Tavily) |
 | `RESEARCH_CHECKPOINT_DB` | _(unset)_ | SQLite file for run checkpoints (created on first use); unset keeps runs in memory: lost on restart, and the API keeps every run until then, so set it for a long-running server |
 | `RESEARCH_REVIEW_PLAN` | `false` | Default for runs that don't set `review_plan`: pause after planning for approval |
+| `RESEARCH_WEB_DIR` | _(unset)_ | Built web UI (`web/dist`) to serve at `/`; API routes take precedence; startup fails if it has no `index.html` |
 | `RESEARCH_RUN_RETENTION_DAYS` | _(unset)_ | 1–3650: when the API starts, delete runs not updated in that many days; unset keeps runs forever |
 
 Invalid values fail at startup with a message naming the variable. See `.env.example`.
@@ -248,6 +263,7 @@ research_agent/
   api.py      FastAPI app with SSE
   cli.py      command line
   evaluate.py citation precision/recall over evals/questions.json
+web/          React + TypeScript UI (see web/README.md)
 ```
 
 ## Tests
@@ -256,14 +272,14 @@ research_agent/
 python -m pytest -q
 ```
 
-194 tests, all offline: HTTP adapters use `httpx.MockTransport`, graph tests use a scripted
+199 tests, all offline: HTTP adapters use `httpx.MockTransport`, graph tests use a scripted
 LLM to cover approval, rewrites, broken citations, follow-up research, the revision guard and
 search outages; run tests cover plan review, a run surviving a new SQLite connection, and
 resuming after a mid-run failure without redoing research, run history paging and pruning on
 in-memory, SQLite and generic checkpointers, and the search concurrency cap. CI
-runs them, plus the citation evaluation, on Python 3.11–3.13 (`.github/workflows/research-agent.yml`).
+runs them, plus the citation evaluation, on Python 3.11–3.13 (`.github/workflows/research-agent.yml`);
+the web UI has its own 38 tests and workflow (`research-agent-web.yml`).
 
 ## Next
 
-- A React page on top of `/research/stream` with plan review
 - Evaluation cases for live Wikipedia search, scored on stable article URLs

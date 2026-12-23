@@ -16,6 +16,7 @@ ENV_VARS = [
     "RESEARCH_REVIEW_PLAN",
     "RESEARCH_SEARCH_CONCURRENCY",
     "RESEARCH_RUN_RETENTION_DAYS",
+    "RESEARCH_WEB_DIR",
 ]
 
 
@@ -112,3 +113,9 @@ def test_run_retention(monkeypatch):
         monkeypatch.setenv("RESEARCH_RUN_RETENTION_DAYS", bad)
         with pytest.raises(ValueError, match=match):
             Settings.from_env()
+
+
+def test_web_dir(monkeypatch):
+    assert Settings.from_env().web_dir is None
+    monkeypatch.setenv("RESEARCH_WEB_DIR", " web/dist ")
+    assert Settings.from_env().web_dir == "web/dist"

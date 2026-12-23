@@ -54,6 +54,7 @@ class Settings:
     checkpoint_db: str | None = None  # SQLite file for run checkpoints; in-memory when None
     review_plan: bool = False  # default for runs that don't say whether to pause for plan review
     run_retention_days: int | None = None  # prune runs idle this long at startup; keep forever when None
+    web_dir: str | None = None  # built web UI (web/dist) for the API to serve at /
 
     def __post_init__(self) -> None:
         if self.llm_provider not in LLM_PROVIDERS:
@@ -97,4 +98,5 @@ class Settings:
             checkpoint_db=(os.getenv("RESEARCH_CHECKPOINT_DB") or "").strip() or None,
             review_plan=_bool_env("RESEARCH_REVIEW_PLAN", False),
             run_retention_days=_optional_int_env("RESEARCH_RUN_RETENTION_DAYS"),
+            web_dir=(os.getenv("RESEARCH_WEB_DIR") or "").strip() or None,
         )
