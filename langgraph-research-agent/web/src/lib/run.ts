@@ -13,6 +13,7 @@ export interface Step {
 
 export interface RunView {
   phase: Phase;
+  source: "live" | "stored"; // streamed here, or read back from the server
   runId: string | null;
   question: string;
   subquestions: string[];
@@ -20,11 +21,12 @@ export interface RunView {
   result: ResearchResult | null;
   error: string | null; // a failed run or request
   planError: string | null; // the server rejected a plan edit; the run is still paused
+  deciding: boolean; // a plan decision was sent and the server hasn't accepted it yet
 }
 
 export type Action =
   | { type: "start"; question: string }
-  | { type: "continue" } // a plan decision or resume was sent
+  | { type: "continue"; deciding?: boolean } // a plan decision or resume was sent
   | { type: "event"; event: StreamEvent }
   | { type: "failed"; message: string }
   | { type: "planRejected"; message: string }
@@ -33,6 +35,7 @@ export type Action =
 
 export const initialView: RunView = {
   phase: "idle",
+  source: "live",
   runId: null,
   question: "",
   subquestions: [],
@@ -40,6 +43,7 @@ export const initialView: RunView = {
   result: null,
   error: null,
   planError: null,
+  deciding: false,
 };
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -85,18 +89,19 @@ export function runReducer(view: RunView, action: Action): RunView {
     case "start":
       return { ...initialView, phase: "running", question: action.question };
     case "continue":
-      return { ...view, phase: "running", error: null, planError: null };
+      return { ...view, phase: "running", source: "live", error: null, planError: null, deciding: !!action.deciding };
     case "failed":
-      return { ...view, phase: "error", error: action.message };
+      return { ...view, phase: "error", error: action.message, deciding: false };
     case "planRejected":
-      return { ...view, phase: "awaiting_plan", planError: action.message };
+      return { ...view, phase: "awaiting_plan", planError: action.message, deciding: false };
     case "reset":
       return initialView;
     case "loaded": {
       const { run } = action;
       return {
         ...initialView,
-        phase: run.status === "running" ? "running" : run.status,
+        phase: run.status,
+        source: "stored",
         runId: run.run_id,
         question: run.question,
         subquestions: run.subquestions,
@@ -104,7 +109,8 @@ export function runReducer(view: RunView, action: Action): RunView {
       };
     }
     case "event":
-      return applyEvent(view, action.event);
+      // Any event after "run" means the server accepted the plan decision.
+      return applyEvent(action.event.event === "run" ? view : { ...view, deciding: false }, action.event);
   }
 }
 

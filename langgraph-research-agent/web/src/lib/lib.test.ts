@@ -66,11 +66,16 @@ describe("runReducer", () => {
       ev({ event: "plan", data: { run_id: "r1", question: "q?", subquestions: ["a"] } }),
     ]);
     expect(view.phase).toBe("awaiting_plan");
-    view = runReducer(view, { type: "continue" });
+    view = runReducer(view, { type: "continue", deciding: true });
+    expect(view.deciding).toBe(true);
     view = runReducer(view, { type: "planRejected", message: "empty plan" });
-    expect(view).toMatchObject({ phase: "awaiting_plan", planError: "empty plan", subquestions: ["a"] });
-    view = runReducer(view, { type: "continue" });
+    expect(view).toMatchObject({ phase: "awaiting_plan", planError: "empty plan", subquestions: ["a"], deciding: false });
+    view = runReducer(view, { type: "continue", deciding: true });
     expect(view).toMatchObject({ phase: "running", planError: null });
+    view = runReducer(view, ev({ event: "run", data: { run_id: "r1" } }));
+    expect(view.deciding).toBe(true); // accepted only once the run actually moves on
+    view = runReducer(view, ev({ event: "node", data: { node: "researcher", query: "a", query_index: 0, sources: [], summary: "" } }));
+    expect(view.deciding).toBe(false);
   });
 
   it("keeps the run id when the stream reports an error, so it can be resumed", () => {
@@ -84,7 +89,12 @@ describe("runReducer", () => {
 
   it("loads a stored run", () => {
     const run: RunStatus = { run_id: "r9", status: "interrupted", question: "q?", subquestions: ["a"], result: null };
-    expect(runReducer(initialView, { type: "loaded", run })).toMatchObject({ phase: "interrupted", runId: "r9", steps: [] });
+    expect(runReducer(initialView, { type: "loaded", run })).toMatchObject({
+      phase: "interrupted",
+      source: "stored",
+      runId: "r9",
+      steps: [],
+    });
   });
 });
 
