@@ -1,10 +1,14 @@
-"""Command line: ``python -m research_agent "question" [--stream] [--json] [--review-plan]``."""
+"""Command line: ``python -m research_agent "question" [--stream] [--json] [--review-plan]``.
+
+Stored runs (with a checkpoint DB): ``--list-runs [N]``, ``--delete-run ID``, ``--prune-runs DAYS``.
+"""
 
 from __future__ import annotations
 
 import argparse
 import json
 import sys
+from datetime import timedelta
 from typing import Iterator, Sequence, TextIO
 
 from .config import Settings
@@ -15,8 +19,11 @@ from .service import (
     RunNotFound,
     RunStatus,
     decide_plan,
+    delete_run,
     get_run,
+    list_runs,
     new_run_id,
+    prune_runs,
     resume,
     start,
     stream_events,
@@ -43,7 +50,56 @@ def build_parser() -> argparse.ArgumentParser:
         "--resume", metavar="RUN_ID", help="continue a paused or interrupted run (needs --checkpoint-db)"
     )
     parser.add_argument("--checkpoint-db", metavar="PATH", help="override RESEARCH_CHECKPOINT_DB")
+    admin = parser.add_mutually_exclusive_group()
+    admin.add_argument(
+        "--list-runs", nargs="?", const=20, type=int, metavar="N", help="list the N newest runs (default 20)"
+    )
+    admin.add_argument("--delete-run", metavar="RUN_ID", help="delete a run and its checkpoints")
+    admin.add_argument(
+        "--prune-runs", type=int, metavar="DAYS", help="delete runs not updated in the last DAYS days"
+    )
     return parser
+
+
+def format_runs(page) -> str:
+    if not page.runs:
+        return "no runs"
+    lines = []
+    for r in page.runs:
+        when = r.updated_at.strftime("%Y-%m-%d %H:%M")
+        lines.append(f"{r.run_id}  {r.status:<13}  {when}  {r.question}")
+    return "\n".join(lines)
+
+
+def admin_command(args, settings: Settings, graph, out: TextIO, err: TextIO) -> int:
+    """--list-runs / --delete-run / --prune-runs: work on stored runs, research nothing."""
+    if settings.checkpoint_db is None and graph is None:
+        print("configuration error: run management needs --checkpoint-db or RESEARCH_CHECKPOINT_DB", file=err)
+        return 2
+    graph = graph if graph is not None else build_default_graph(settings)
+    if args.list_runs is not None:
+        if not 1 <= args.list_runs <= 100:
+            print("--list-runs takes a number from 1 to 100", file=err)
+            return 2
+        print(format_runs(list_runs(graph, args.list_runs)), file=out)
+        return 0
+    if args.delete_run is not None:
+        try:
+            delete_run(graph, args.delete_run)
+        except RunNotFound:
+            print(f"unknown run id: {args.delete_run}", file=err)
+            return 1
+        except RunConflict as exc:
+            print(f"can't delete run {args.delete_run}: {exc}", file=err)
+            return 1
+        print(f"deleted {args.delete_run}", file=out)
+        return 0
+    if args.prune_runs < 1:
+        print("--prune-runs takes a number of days (1 or more)", file=err)
+        return 2
+    deleted = prune_runs(graph, timedelta(days=args.prune_runs))
+    print(f"deleted {len(deleted)} run(s) not updated in {args.prune_runs} day(s)", file=out)
+    return 0
 
 
 def describe(event: dict) -> str:
@@ -126,7 +182,10 @@ def main(
     out, err, inp = out or sys.stdout, err or sys.stderr, inp or sys.stdin
     parser = build_parser()
     args = parser.parse_args(argv)
-    if (args.question is None) == (args.resume is None):
+    admin = args.list_runs is not None or args.delete_run is not None or args.prune_runs is not None
+    if admin and (args.question is not None or args.resume is not None):
+        parser.error("--list-runs, --delete-run and --prune-runs don't take a question or --resume")
+    if not admin and (args.question is None) == (args.resume is None):
         parser.error("give a question, or --resume RUN_ID, but not both")
     question = " ".join((args.question or "").split())
     if args.question is not None and len(question) < 3:
@@ -143,6 +202,8 @@ def main(
     except ValueError as exc:
         print(f"configuration error: {exc}", file=err)
         return 2
+    if admin:
+        return admin_command(args, settings, graph, out, err)
     if args.resume and settings.checkpoint_db is None and graph is None:
         print("configuration error: --resume needs --checkpoint-db or RESEARCH_CHECKPOINT_DB", file=err)
         return 2
