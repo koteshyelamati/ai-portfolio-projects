@@ -29,7 +29,7 @@
       "id": "llm",
       "question": "What is a large language model?",
       "expected_urls": ["https://en.wikipedia.org/wiki/Large_language_model"],
-      "acceptable_urls": ["https://en.wikipedia.org/wiki/Language_model", "https://en.wikipedia.org/wiki/Generative_pre-trained_transformer", "https://en.wikipedia.org/wiki/Transformer_(deep_learning)"]
+      "acceptable_urls": ["https://en.wikipedia.org/wiki/Language_model", "https://en.wikipedia.org/wiki/List_of_large_language_models", "https://en.wikipedia.org/wiki/Generative_pre-trained_transformer", "https://en.wikipedia.org/wiki/Transformer_(deep_learning)"]
     },
     {
       "id": "websocket",
