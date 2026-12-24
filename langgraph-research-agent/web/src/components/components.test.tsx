@@ -46,6 +46,18 @@ describe("Report", () => {
     expect(screen.getByText("Reviewer: cite more")).toBeInTheDocument();
     expect(screen.getByText("No sources were found.")).toBeInTheDocument();
   });
+
+  it("warns when searches failed", () => {
+    const failures = [{ query: "rag history", error: "Wikipedia rate limit reached (HTTP 429)" }];
+    render(<Report result={{ ...result, search_failures: failures }} />);
+    expect(screen.getByRole("status")).toHaveTextContent("1 search failed");
+    expect(screen.getByRole("status")).toHaveTextContent("rag history — Wikipedia rate limit reached (HTTP 429)");
+  });
+
+  it("shows no warning when every search ran", () => {
+    render(<Report result={{ ...result, search_failures: [] }} />);
+    expect(screen.queryByRole("status")).toBeNull();
+  });
 });
 
 describe("PlanReview", () => {
