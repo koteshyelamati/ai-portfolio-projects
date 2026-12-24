@@ -189,14 +189,14 @@ def format_report(report: Report) -> str:
             lines.append(f"{'':<{width}}  missing: {url}")
         for url in s.unexpected:
             lines.append(f"{'':<{width}}  unexpected: {url}")
+    if report.inconclusive:  # a row of zeros would read as a real (terrible) score
+        lines.append("INCONCLUSIVE (no case could be scored: every one had failed searches or no cases ran)")
+        return "\n".join(lines)
     lines.append(
         f"{'mean':<{width}}  {report.precision:>9.2f}  {report.recall:>6.2f}  "
         f"{report.approval_rate:>7.0%}  {report.mean_revisions:>9.2f}"
     )
     t = report.thresholds
-    if report.inconclusive:
-        lines.append("INCONCLUSIVE (no case could be scored: every one had failed searches or no cases ran)")
-        return "\n".join(lines)
     verdict = "PASS" if report.passed else "FAIL"
     lines.append(f"{verdict} (needs precision >= {t['precision']:.2f}, recall >= {t['recall']:.2f}, no errors)")
     if report.incomplete:

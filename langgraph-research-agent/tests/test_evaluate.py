@@ -181,7 +181,9 @@ def test_everything_incomplete_is_inconclusive(monkeypatch):
     report = evaluate(None, CASES, Settings(), skip_incomplete=True)
     assert report.inconclusive and not report.passed
     assert (report.precision, report.recall, report.scored) == (0.0, 0.0, 0)
-    assert format_report(report).splitlines()[-1].startswith("INCONCLUSIVE")
+    lines = format_report(report).splitlines()
+    assert lines[-1].startswith("INCONCLUSIVE")
+    assert not any(line.startswith("mean") for line in lines)
 
 
 def test_errors_still_fail_live_runs(monkeypatch):
