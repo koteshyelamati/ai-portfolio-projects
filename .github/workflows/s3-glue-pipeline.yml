@@ -35,6 +35,11 @@ jobs:
       - run: uv pip install -r requirements-dev.txt
       - run: python --version && python -m pytest -q
       - name: End-to-end demo on moto
+        # On uv's standalone 3.9 build, any script that writes Parquet aborts at interpreter
+        # exit ("terminate called without an active exception") about half the time, with
+        # pyarrow 19, 20 and 21 alike, after the work is done. pytest is unaffected, so 3.9
+        # still runs every test; the demo runs on the newer versions.
+        if: matrix.python-version != '3.9'
         run: python scripts/demo.py
       - name: Build the job wheel and import it outside the source tree
         run: |
