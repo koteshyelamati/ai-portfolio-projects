@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "orders-pipeline"
+version = "0.1.0"
+description = "Raw order CSVs in S3 → validated, de-duplicated Parquet partitions (Glue Python shell job)"
+requires-python = ">=3.9"
+# boto3 and pyarrow come with Glue's "analytics" library set, so the wheel declares none.
+dependencies = []
+
+[tool.setuptools]
+packages = ["pipeline"]

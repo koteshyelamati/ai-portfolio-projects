@@ -1,0 +1,359 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Orders batch pipeline: raw CSVs in S3 → AWS Glue Python shell job → curated Parquet
+  partitions, queryable from Athena through a Glue Data Catalog table with partition projection.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: orders-pipeline
+    AllowedPattern: "[a-z][a-z0-9-]{2,30}"
+    Description: Prefix for resource names (lower case, used in bucket names)
+  PipelineWheelKey:
+    Type: String
+    Default: artifacts/orders_pipeline-0.1.0-py3-none-any.whl
+    Description: Key of the pipeline wheel in the artifacts bucket (see DEPLOY.md)
+  RawPrefixTemplate:
+    Type: String
+    Default: "orders/ingest_date={yesterday}/"
+    Description: Raw prefix each scheduled run reads; {today} and {yesterday} become UTC dates
+  Schedule:
+    Type: String
+    Default: cron(17 2 * * ? *)
+    Description: Glue trigger schedule (UTC)
+  MaxRejectRatio:
+    Type: Number
+    Default: 0.1
+    MinValue: 0
+    MaxValue: 1
+    Description: Fail the run without touching curated data above this share of rejected rows
+  RawRetentionDays:
+    Type: Number
+    Default: 90
+    MinValue: 1
+  QuarantineRetentionDays:
+    Type: Number
+    Default: 30
+    MinValue: 1
+  AlarmEmail:
+    Type: String
+    Default: ""
+    Description: Optional address to email when a run fails or times out
+
+Conditions:
+  HasAlarmEmail: !Not [!Equals [!Ref AlarmEmail, ""]]
+
+Resources:
+  RawBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "${ProjectName}-raw-${AWS::AccountId}-${AWS::Region}"
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+            BucketKeyEnabled: true
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-raw
+            Status: Enabled
+            ExpirationInDays: !Ref RawRetentionDays
+            AbortIncompleteMultipartUpload: { DaysAfterInitiation: 7 }
+
+  CuratedBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "${ProjectName}-curated-${AWS::AccountId}-${AWS::Region}"
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+            BucketKeyEnabled: true
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      # Partition rewrites delete the previous file; versioning keeps it recoverable for a while.
+      VersioningConfiguration: { Status: Enabled }
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-replaced-partition-files
+            Status: Enabled
+            NoncurrentVersionExpiration: { NoncurrentDays: 7 }
+            ExpiredObjectDeleteMarker: true
+          - Id: expire-quarantine
+            Status: Enabled
+            Prefix: quarantine/
+            ExpirationInDays: !Ref QuarantineRetentionDays
+          - Id: abort-multipart
+            Status: Enabled
+            AbortIncompleteMultipartUpload: { DaysAfterInitiation: 7 }
+
+  ArtifactsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "${ProjectName}-artifacts-${AWS::AccountId}-${AWS::Region}"
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+            BucketKeyEnabled: true
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      VersioningConfiguration: { Status: Enabled }
+
+  RawBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref RawBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource: [!GetAtt RawBucket.Arn, !Sub "${RawBucket.Arn}/*"]
+            Condition: { Bool: { "aws:SecureTransport": "false" } }
+
+  CuratedBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref CuratedBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource: [!GetAtt CuratedBucket.Arn, !Sub "${CuratedBucket.Arn}/*"]
+            Condition: { Bool: { "aws:SecureTransport": "false" } }
+
+  ArtifactsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ArtifactsBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource: [!GetAtt ArtifactsBucket.Arn, !Sub "${ArtifactsBucket.Arn}/*"]
+            Condition: { Bool: { "aws:SecureTransport": "false" } }
+
+  JobLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws-glue/python-jobs/${ProjectName}"
+      RetentionInDays: 30
+
+  GlueJobRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: glue.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref AWS::AccountId }
+      Policies:
+        - PolicyName: pipeline-data
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ListRaw
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt RawBucket.Arn
+                Condition: { StringLike: { "s3:prefix": ["orders/*"] } }
+              - Sid: ReadRaw
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub "${RawBucket.Arn}/orders/*"
+              - Sid: ListCurated
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt CuratedBucket.Arn
+                Condition: { StringLike: { "s3:prefix": ["curated/orders/*"] } }
+              - Sid: WriteCurated
+                Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
+                Resource: !Sub "${CuratedBucket.Arn}/curated/orders/*"
+              - Sid: WriteQuarantineAndManifests
+                Effect: Allow
+                Action: s3:PutObject
+                Resource:
+                  - !Sub "${CuratedBucket.Arn}/quarantine/orders/*"
+                  - !Sub "${CuratedBucket.Arn}/_manifests/orders/*"
+              - Sid: ReadArtifacts
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: [!Sub "${ArtifactsBucket.Arn}/glue/*", !Sub "${ArtifactsBucket.Arn}/artifacts/*"]
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws-glue/*"
+              - Sid: JobMetrics
+                Effect: Allow
+                Action: cloudwatch:PutMetricData
+                Resource: "*"
+                Condition: { StringEquals: { "cloudwatch:namespace": "Glue" } }
+
+  CurateJob:
+    Type: AWS::Glue::Job
+    Properties:
+      Name: !Sub "${ProjectName}-curate-orders"
+      Description: Validate, de-duplicate and upsert raw order CSVs into dt= Parquet partitions
+      Role: !GetAtt GlueJobRole.Arn
+      GlueVersion: "3.0"
+      Command:
+        Name: pythonshell
+        PythonVersion: "3.9"
+        ScriptLocation: !Sub "s3://${ArtifactsBucket}/glue/orders_job.py"
+      MaxCapacity: 1
+      Timeout: 60
+      MaxRetries: 0
+      # Partition rewrites read-modify-write; two runs at once could drop each other's rows.
+      ExecutionProperty: { MaxConcurrentRuns: 1 }
+      DefaultArguments:
+        "library-set": analytics
+        "--extra-py-files": !Sub "s3://${ArtifactsBucket}/${PipelineWheelKey}"
+        "--continuous-log-logGroup": !Ref JobLogGroup
+        "--raw_bucket": !Ref RawBucket
+        "--raw_prefix": !Ref RawPrefixTemplate
+        "--curated_bucket": !Ref CuratedBucket
+        "--max_reject_ratio": !Ref MaxRejectRatio
+
+  DailyTrigger:
+    Type: AWS::Glue::Trigger
+    Properties:
+      Name: !Sub "${ProjectName}-daily"
+      Type: SCHEDULED
+      Schedule: !Ref Schedule
+      StartOnCreation: true
+      Actions:
+        - JobName: !Ref CurateJob
+
+  CatalogDatabase:
+    Type: AWS::Glue::Database
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseInput:
+        Name: !Join ["_", !Split ["-", !Ref ProjectName]]
+        Description: Curated orders
+
+  OrdersTable:
+    Type: AWS::Glue::Table
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: !Ref CatalogDatabase
+      TableInput:
+        Name: orders
+        TableType: EXTERNAL_TABLE
+        Parameters:
+          classification: parquet
+          # Partition projection: Athena computes dt= locations, so no crawler or MSCK REPAIR.
+          projection.enabled: "true"
+          projection.dt.type: date
+          projection.dt.format: yyyy-MM-dd
+          projection.dt.range: "2020-01-01,NOW"
+          projection.dt.interval: "1"
+          projection.dt.interval.unit: DAYS
+          storage.location.template: !Sub "s3://${CuratedBucket}/curated/orders/dt=${!dt}/"
+        PartitionKeys:
+          - { Name: dt, Type: string }
+        StorageDescriptor:
+          Location: !Sub "s3://${CuratedBucket}/curated/orders/"
+          InputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetOutputFormat
+          SerdeInfo:
+            SerializationLibrary: org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe
+          Columns:
+            - { Name: order_id, Type: string }
+            - { Name: customer_id, Type: string }
+            - { Name: order_ts, Type: timestamp }
+            - { Name: status, Type: string }
+            - { Name: currency, Type: string }
+            - { Name: amount, Type: "decimal(12,2)" }
+            - { Name: updated_at, Type: timestamp }
+            - { Name: country, Type: string }
+            - { Name: source_key, Type: string }
+            - { Name: source_line, Type: int }
+            - { Name: run_id, Type: string }
+
+  FailureTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "${ProjectName}-failures"
+      KmsMasterKeyId: alias/aws/sns
+
+  FailureTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics: [!Ref FailureTopic]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowEventBridge
+            Effect: Allow
+            Principal: { Service: events.amazonaws.com }
+            Action: sns:Publish
+            Resource: !Ref FailureTopic
+            Condition:
+              ArnEquals: { "aws:SourceArn": !GetAtt JobFailedRule.Arn }
+
+  FailureEmail:
+    Type: AWS::SNS::Subscription
+    Condition: HasAlarmEmail
+    Properties:
+      TopicArn: !Ref FailureTopic
+      Protocol: email
+      Endpoint: !Ref AlarmEmail
+
+  JobFailedRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: Notify when the curate job fails or times out (including the reject-ratio guard)
+      EventPattern:
+        source: [aws.glue]
+        detail-type: [Glue Job State Change]
+        detail:
+          jobName: [!Ref CurateJob]
+          state: [FAILED, TIMEOUT, ERROR]
+      Targets:
+        - Id: failure-topic
+          Arn: !Ref FailureTopic
+
+Outputs:
+  RawBucketName:
+    Value: !Ref RawBucket
+    Description: Upload raw CSVs under orders/ingest_date=YYYY-MM-DD/
+  CuratedBucketName:
+    Value: !Ref CuratedBucket
+  ArtifactsBucketName:
+    Value: !Ref ArtifactsBucket
+    Description: Upload glue/orders_job.py and the pipeline wheel here
+  JobName:
+    Value: !Ref CurateJob
+  DatabaseName:
+    Value: !Ref CatalogDatabase
+  FailureTopicArn:
+    Value: !Ref FailureTopic

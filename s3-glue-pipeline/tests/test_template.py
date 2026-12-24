@@ -1,0 +1,131 @@
+"""Static checks on deploy/template.yaml that cfn-lint can't know about."""
+
+import importlib.util
+import re
+from pathlib import Path
+
+import pyarrow as pa
+import pytest
+import yaml
+
+from pipeline import storage
+from pipeline.job import DEFAULT_CURATED_PREFIX, DEFAULT_MANIFEST_PREFIX, DEFAULT_QUARANTINE_PREFIX
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class CfnLoader(yaml.SafeLoader):
+    pass
+
+
+def _tag(loader, suffix, node):
+    if isinstance(node, yaml.ScalarNode):
+        value = loader.construct_scalar(node)
+    elif isinstance(node, yaml.SequenceNode):
+        value = loader.construct_sequence(node, deep=True)
+    else:
+        value = loader.construct_mapping(node, deep=True)
+    name = "Ref" if suffix == "Ref" else f"Fn::{suffix}"
+    return {name: value}
+
+
+CfnLoader.add_multi_constructor("!", _tag)
+
+
+@pytest.fixture(scope="module")
+def template():
+    return yaml.load((ROOT / "deploy" / "template.yaml").read_text(), Loader=CfnLoader)
+
+
+def resources(template, kind):
+    return {name: r for name, r in template["Resources"].items() if r["Type"] == kind}
+
+
+def test_buckets_are_private_encrypted_and_tls_only(template):
+    buckets = resources(template, "AWS::S3::Bucket")
+    assert set(buckets) == {"RawBucket", "CuratedBucket", "ArtifactsBucket"}
+    for name, bucket in buckets.items():
+        props = bucket["Properties"]
+        assert all(props["PublicAccessBlockConfiguration"].values()), name
+        rule = props["BucketEncryption"]["ServerSideEncryptionConfiguration"][0]
+        assert rule["ServerSideEncryptionByDefault"]["SSEAlgorithm"] in ("AES256", "aws:kms"), name
+    policies = {p["Properties"]["Bucket"]["Ref"]: p for p in resources(template, "AWS::S3::BucketPolicy").values()}
+    assert set(policies) == set(buckets)
+    for policy in policies.values():
+        statement = policy["Properties"]["PolicyDocument"]["Statement"][0]
+        assert statement["Effect"] == "Deny"
+        assert statement["Condition"] == {"Bool": {"aws:SecureTransport": "false"}}
+
+
+def _statements(template):
+    role = template["Resources"]["GlueJobRole"]["Properties"]
+    return [s for p in role["Policies"] for s in p["PolicyDocument"]["Statement"]]
+
+
+def test_job_role_is_scoped_to_the_pipeline_prefixes(template):
+    for statement in _statements(template):
+        actions = statement["Action"] if isinstance(statement["Action"], list) else [statement["Action"]]
+        assert not any(a in ("*", "s3:*") for a in actions), statement["Sid"]
+        if any(a.startswith("s3:") for a in actions):
+            assert statement["Resource"] != "*", statement["Sid"]
+        if statement["Resource"] == "*":
+            assert statement.get("Condition"), statement["Sid"]  # only metrics, limited by namespace
+    by_sid = {s["Sid"]: s for s in _statements(template)}
+    # Deletes only ever touch curated partitions, never raw data, quarantine or manifests.
+    assert "s3:DeleteObject" in by_sid["WriteCurated"]["Action"]
+    deleters = [s["Sid"] for s in _statements(template) if "s3:DeleteObject" in str(s["Action"])]
+    assert deleters == ["WriteCurated"]
+
+
+def test_role_prefixes_match_the_job_defaults(template):
+    text = str(_statements(template))
+    for prefix in (DEFAULT_CURATED_PREFIX, DEFAULT_QUARANTINE_PREFIX, DEFAULT_MANIFEST_PREFIX):
+        assert f"/{prefix}/*" in text, prefix
+    assert "RawPrefixTemplate" in str(template["Resources"]["CurateJob"])
+    assert template["Parameters"]["RawPrefixTemplate"]["Default"].startswith("orders/")  # inside ReadRaw
+
+
+def test_job_runs_one_at_a_time_with_the_entry_scripts_arguments(template):
+    job = template["Resources"]["CurateJob"]["Properties"]
+    assert job["Command"]["Name"] == "pythonshell" and job["Command"]["PythonVersion"] == "3.9"
+    assert job["ExecutionProperty"]["MaxConcurrentRuns"] == 1
+    spec = importlib.util.spec_from_file_location("orders_job", ROOT / "glue" / "orders_job.py")
+    entry = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(entry)
+    args = {k[2:] for k in job["DefaultArguments"] if k.startswith("--") and not k.startswith("--extra")}
+    args.discard("continuous-log-logGroup")
+    assert set(entry.REQUIRED) <= args
+    assert args <= set(entry.REQUIRED) | set(entry.OPTIONAL)
+
+
+GLUE_TYPES = {
+    pa.string(): "string",
+    pa.timestamp("us", tz="UTC"): "timestamp",
+    pa.decimal128(12, 2): "decimal(12,2)",
+    pa.int32(): "int",
+}
+
+
+def test_catalog_table_matches_the_parquet_schema(template):
+    table = template["Resources"]["OrdersTable"]["Properties"]["TableInput"]
+    columns = [(c["Name"], c["Type"]) for c in table["StorageDescriptor"]["Columns"]]
+    assert columns == [(f.name, GLUE_TYPES[f.type]) for f in storage.ORDER_SCHEMA]
+    assert table["PartitionKeys"] == [{"Name": "dt", "Type": "string"}]
+
+
+def test_partition_projection_matches_the_writer(template):
+    params = template["Resources"]["OrdersTable"]["Properties"]["TableInput"]["Parameters"]
+    location = params["storage.location.template"]["Fn::Sub"]
+    from datetime import date
+
+    written = storage.partition_prefix(DEFAULT_CURATED_PREFIX, date(2026, 12, 24))
+    expected = re.sub(r"2026-12-24", "${!dt}", written)
+    assert location == "s3://${CuratedBucket}/" + expected
+    assert params["projection.dt.format"] == "yyyy-MM-dd"
+
+
+def test_failures_reach_the_topic(template):
+    rule = template["Resources"]["JobFailedRule"]["Properties"]
+    assert rule["EventPattern"]["detail"]["jobName"] == [{"Ref": "CurateJob"}]
+    assert "FAILED" in rule["EventPattern"]["detail"]["state"]
+    assert rule["Targets"][0]["Arn"] == {"Ref": "FailureTopic"}
