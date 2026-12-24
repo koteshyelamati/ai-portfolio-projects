@@ -22,20 +22,25 @@ jobs:
         python-version: ["3.9", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      # setup-python has no 3.9 build for current Ubuntu images; uv's standalone builds do.
+      - uses: astral-sh/setup-uv@v6
         with:
-          python-version: ${{ matrix.python-version }}
-          cache: pip
-          cache-dependency-path: s3-glue-pipeline/requirements*.txt
-      - run: pip install -r requirements-dev.txt
-      - run: python -m pytest -q
+          enable-cache: true
+          cache-dependency-glob: s3-glue-pipeline/requirements*.txt
+      - name: Create a virtualenv on Python ${{ matrix.python-version }}
+        run: |
+          uv venv -p ${{ matrix.python-version }} .venv
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+          echo "VIRTUAL_ENV=$PWD/.venv" >> "$GITHUB_ENV"
+      - run: uv pip install -r requirements-dev.txt
+      - run: python --version && python -m pytest -q
       - name: End-to-end demo on moto
         run: python scripts/demo.py
       - name: Build the job wheel and import it outside the source tree
         run: |
-          pip wheel . --no-deps -w dist
-          python -m venv /tmp/wheel-check
-          /tmp/wheel-check/bin/pip install -q dist/orders_pipeline-0.1.0-py3-none-any.whl pyarrow boto3
+          uv build --wheel --out-dir dist
+          uv venv -p ${{ matrix.python-version }} /tmp/wheel-check
+          uv pip install --python /tmp/wheel-check dist/orders_pipeline-0.1.0-py3-none-any.whl pyarrow boto3
           cd /tmp && /tmp/wheel-check/bin/python -c "import pipeline.job, pipeline.storage; print(pipeline.job.__file__)"
 
   template:
