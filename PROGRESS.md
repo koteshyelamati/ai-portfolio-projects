@@ -2,11 +2,12 @@
 
 ## Active project
 
-**langgraph-research-agent** — 🚧 in progress (started 2026-12-21). Graph, search, page fetching,
-SSE API, CLI, SQLite-checkpointed runs with plan review and resume, run history / delete /
-retention, a React web UI (live progress, plan editing, cited report, history) and an offline
-citation evaluation in CI are done; only live evaluation cases remain.
+**s3-glue-pipeline** — 🚧 in progress (started 2026-12-24). Validation + quarantine, reject-ratio
+guard, latest-version de-duplication, idempotent upserts into `dt=` Parquet partitions, run
+manifests, Glue Python shell entry + wheel, CloudFormation (buckets, job, trigger, catalog table
+with partition projection, failure alerts), moto demo and CI are done.
 
+**langgraph-research-agent** — ✅ complete (2026-12-24).
 **react-lambda-dashboard** — ✅ complete (2026-12-20). Deploy workflow is in place but skipped
 until `DASHBOARD_DEPLOY_ROLE_ARN` is set (see `react-lambda-dashboard/deploy/DEPLOY.md`).
 **springboot-angular-tasks** — ✅ complete (2026-12-18).
@@ -14,15 +15,43 @@ until `DASHBOARD_DEPLOY_ROLE_ARN` is set (see `react-lambda-dashboard/deploy/DEP
 
 ## Next steps
 
-1. Live evaluation cases (Wikipedia article URLs) run on demand with
-   `python -m research_agent.evaluate --live`, not in CI; live runs from this environment are often
-   rate-limited (HTTP 429 / `search-too-busy`), so record partial results rather than failing
-2. Then mark the research agent complete and start `s3-glue-pipeline` (Python, S3, Glue job
-   with local PySpark/moto tests, CloudFormation/SAM)
-3. Optional UI follow-ups: show live progress when reopening a run that is running elsewhere
-   (poll `GET /research/{id}`), a Playwright smoke test in CI against uvicorn serving the build
+1. s3-glue-pipeline: handle orders whose `order_ts` moves to another day (small `order_id → dt`
+   index in the curated bucket so the old partition's copy is removed), with moto tests
+2. An Athena-side check: a saved query / `athena_check.py` that compares the manifest's row
+   counts with `SELECT dt, count(*)` (mocked in tests), plus a data-quality summary in the manifest
+   (rows per status/currency, amount totals)
+3. A Glue Spark variant of the job that reuses `transform.py` rules for large days, tested with
+   local PySpark (Java is available here), and an OIDC deploy workflow like the dashboard's
+4. Then mark s3-glue-pipeline complete and pick the next project (e.g. a Spring Boot + Kafka /
+   AWS SQS event-driven service, or a LangChain agent with tool calling over the task API)
 
 ## Run history
+
+### 2026-12-24 — research agent finished (live evals); s3-glue-pipeline started
+- Issues: #65 (search failures in results), #66 (live evaluation), #67 (docs, complete), #68 (pipeline transforms), #69 (S3 storage + job), #70 (Glue job, CloudFormation, CI)
+- PR #71 (research agent): `Finding.error` / `ResearchResult.search_failures` (CLI warning,
+  web UI warning, optional field for older servers); `evaluate --live` with
+  `evals/live_questions.json` (6 questions, canonical Wikipedia URLs), Wikipedia + page fetching,
+  incomplete cases (failed searches) left out of the means, exit 3 inconclusive, `--case`,
+  `--pause`, live thresholds 0.5/0.7. The first live run found Wikipedia full-text search
+  matching question words and never returning *Server-sent events* → queries now use content
+  words; the second run found and cited it. Recorded run: 2 of 6 scored (1.00/1.00), 4 incomplete
+  (HTTP 429 / `search-too-busy`). Python 212 tests (was 199), web 40 (was 38). Project complete.
+- PR #72 (s3-glue-pipeline): `transform.py` (every-reason validation, tz-aware timestamps → UTC,
+  2-dp `decimal(12,2)` amounts, whole-file rejects, latest-version de-dupe, lineage-preserving
+  upsert), `storage.py` (paginated listing, gzip + size limit, explicit Arrow schema, partition
+  rewrite new-file-first, failed deletes raise, JSONL quarantine), `job.py` (reject guard before
+  curated writes, per-partition upsert, unchanged partitions skipped, manifest, `{yesterday}`
+  prefixes, CLI), Glue entry + wheel, CloudFormation (cfn-lint clean; role deletes only under
+  `curated/orders/`, `MaxConcurrentRuns: 1`, partition projection, EventBridge → SNS), demo on
+  moto, CI on 3.9/3.12/3.13. 49 tests. Caught while building: re-sending an unchanged row
+  overwrote its lineage and rewrote the partition (now kept / skipped); CI found setup-python
+  has no 3.9 for the current Ubuntu image (moved to uv) and that Parquet scripts on uv's 3.9 build
+  abort at interpreter exit ~60% of the time with pyarrow 19–21 (reproduced with a two-line
+  script; tests unaffected, demo skipped on 3.9)
+- OPEN_SOURCE_IDEAS.md: added aws-sdk-pandas #3632 (ask first, not labelled); dataloom #880 now
+  claimed; other GitHub pages couldn't be re-checked (fetch limit)
+- One unexplained research-agent test failure in a local run, not reproduced in 28 reruns
 
 ### 2026-12-23 — langgraph-research-agent: run history, retention and the React web UI
 - Issues: #58 (`GET /research` history), #59 (delete + retention), #60 (UI: ask, progress, cited report), #61 (UI: plan review, history, resume), #62 (UI CI, `RESEARCH_WEB_DIR`, docs)
