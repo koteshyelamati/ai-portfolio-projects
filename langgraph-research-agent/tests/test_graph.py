@@ -127,6 +127,7 @@ def test_search_failures_do_not_crash_the_run():
     result = run(build_graph(llm, search), "q")
     assert result.get("sources", []) == []
     assert all(f.summary.startswith("Search failed") for f in result["findings"])
+    assert {f.error for f in result["findings"]} == {"rate limit reached (HTTP 429)"}
     assert result["revision"] == 1  # no pointless rewrites without evidence
     assert llm.review_calls == 0
     assert result["report"].startswith("I could not find sources")

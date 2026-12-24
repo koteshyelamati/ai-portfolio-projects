@@ -74,6 +74,17 @@ def test_failures_exit_1_without_a_traceback():
     assert err.strip() == "research failed: RuntimeError: search backend down"
 
 
+def test_warns_about_failed_searches_on_stderr():
+    from .fakes import FakeSearch
+
+    settings = Settings()
+    graph = build_graph(ScriptedLLM(plan=["alpha"]), FakeSearch(fail={"alpha"}), settings)
+    code, out, err = call(["What is RAG?", "--json"], graph=graph, settings=settings)
+    assert code == 0
+    assert json.loads(out)["search_failures"] == [{"query": "alpha", "error": "rate limit reached (HTTP 429)"}]
+    assert "warning: search failed for 'alpha': rate limit reached (HTTP 429)" in err
+
+
 def test_describe_search_failures():
     event = {"node": "researcher", "query": "q", "query_index": 0, "sources": [], "summary": "Search failed: HTTP 429"}
     assert describe(event) == "research [0] 'q': Search failed: HTTP 429"

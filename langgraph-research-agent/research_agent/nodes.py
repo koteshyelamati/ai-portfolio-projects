@@ -60,7 +60,9 @@ class Nodes:
             results = self.search.search(query, self.settings.results_per_query)
         except SearchError as exc:
             log.warning("search failed for %r: %s", query, exc)
-            finding = Finding(query_index=index, query=query, summary=f"Search failed: {exc}")
+            finding = Finding(
+                query_index=index, query=query, summary=f"Search failed: {exc}", error=str(exc)
+            )
             return {"findings": [finding]}
 
         sources = []

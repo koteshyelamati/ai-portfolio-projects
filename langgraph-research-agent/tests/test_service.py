@@ -218,3 +218,26 @@ def test_prune_runs_only_removes_runs_older_than_the_cutoff():
     assert service.prune_runs(graph, timedelta(days=1), now=now) == [old.run_id]
     assert [r.run_id for r in service.list_runs(graph).runs] == [new.run_id]
     assert service.prune_runs(graph, timedelta(days=30), now=datetime.now(timezone.utc)) == []
+
+
+def test_result_lists_failed_searches_only():
+    from research_agent.service import to_result
+    from research_agent.state import Finding
+
+    state = {
+        "question": "q",
+        "subquestions": ["a", "b"],
+        "findings": [
+            Finding(query_index=0, query="a", summary="ok", source_urls=["https://x"]),
+            Finding(query_index=1, query="b", summary="Search failed: HTTP 429", error="HTTP 429"),
+        ],
+    }
+    result = to_result(state)
+    assert [f.model_dump() for f in result.search_failures] == [{"query": "b", "error": "HTTP 429"}]
+
+
+def test_findings_from_older_checkpoints_load_without_an_error_field():
+    from research_agent.state import Finding
+
+    old = Finding.model_validate({"query_index": 0, "query": "a", "summary": "s", "source_urls": []})
+    assert old.error == ""

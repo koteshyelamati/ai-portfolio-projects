@@ -247,6 +247,8 @@ def main(
     if result is None:  # pragma: no cover - the loop above only exits when done
         print(f"run {run_id} is {status.status}", file=err)
         return 1
+    for failure in result.search_failures:
+        print(f"warning: search failed for {failure.query!r}: {failure.error}", file=err)
     if args.json:
         print(json.dumps(result.model_dump(), indent=2, ensure_ascii=False), file=out)
     else:
