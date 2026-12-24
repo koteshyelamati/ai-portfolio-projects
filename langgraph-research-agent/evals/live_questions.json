@@ -1,0 +1,41 @@
+{
+  "description": "Live evaluation set for python -m research_agent.evaluate --live (Wikipedia search + page fetching). expected_urls are the article a good answer must cite; acceptable_urls are closely related articles Wikipedia search tends to rank highly. Titles are canonical article names (not redirects) so they stay stable.",
+  "cases": [
+    {
+      "id": "rag",
+      "question": "What is retrieval-augmented generation?",
+      "expected_urls": ["https://en.wikipedia.org/wiki/Retrieval-augmented_generation"],
+      "acceptable_urls": ["https://en.wikipedia.org/wiki/Vector_database", "https://en.wikipedia.org/wiki/Large_language_model", "https://en.wikipedia.org/wiki/Prompt_engineering", "https://en.wikipedia.org/wiki/Context_window", "https://en.wikipedia.org/wiki/Knowledge_cutoff"]
+    },
+    {
+      "id": "prompt-injection",
+      "question": "What is prompt injection?",
+      "expected_urls": ["https://en.wikipedia.org/wiki/Prompt_injection"],
+      "acceptable_urls": ["https://en.wikipedia.org/wiki/Prompt_engineering", "https://en.wikipedia.org/wiki/SQL_injection", "https://en.wikipedia.org/wiki/Large_language_model", "https://en.wikipedia.org/wiki/Code_injection"]
+    },
+    {
+      "id": "sse",
+      "question": "How do server-sent events work?",
+      "expected_urls": ["https://en.wikipedia.org/wiki/Server-sent_events"],
+      "acceptable_urls": ["https://en.wikipedia.org/wiki/WebSocket", "https://en.wikipedia.org/wiki/Push_technology", "https://en.wikipedia.org/wiki/Comet_(programming)"]
+    },
+    {
+      "id": "vector-database",
+      "question": "What is a vector database?",
+      "expected_urls": ["https://en.wikipedia.org/wiki/Vector_database"],
+      "acceptable_urls": ["https://en.wikipedia.org/wiki/Nearest_neighbor_search", "https://en.wikipedia.org/wiki/Word_embedding", "https://en.wikipedia.org/wiki/Retrieval-augmented_generation"]
+    },
+    {
+      "id": "llm",
+      "question": "What is a large language model?",
+      "expected_urls": ["https://en.wikipedia.org/wiki/Large_language_model"],
+      "acceptable_urls": ["https://en.wikipedia.org/wiki/Language_model", "https://en.wikipedia.org/wiki/Generative_pre-trained_transformer", "https://en.wikipedia.org/wiki/Transformer_(deep_learning)"]
+    },
+    {
+      "id": "websocket",
+      "question": "How does the WebSocket protocol work?",
+      "expected_urls": ["https://en.wikipedia.org/wiki/WebSocket"],
+      "acceptable_urls": ["https://en.wikipedia.org/wiki/Server-sent_events", "https://en.wikipedia.org/wiki/Push_technology", "https://en.wikipedia.org/wiki/HTTP"]
+    }
+  ]
+}
