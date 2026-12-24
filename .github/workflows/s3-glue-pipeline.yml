@@ -1,0 +1,52 @@
+name: s3-glue-pipeline
+
+on:
+  push:
+    branches: [main]
+    paths: ["s3-glue-pipeline/**", ".github/workflows/s3-glue-pipeline.yml"]
+  pull_request:
+    paths: ["s3-glue-pipeline/**", ".github/workflows/s3-glue-pipeline.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: s3-glue-pipeline
+    strategy:
+      matrix:
+        # 3.9 is the Glue Python shell runtime the job runs on.
+        python-version: ["3.9", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: s3-glue-pipeline/requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest -q
+      - name: End-to-end demo on moto
+        run: python scripts/demo.py
+      - name: Build the job wheel and import it outside the source tree
+        run: |
+          pip wheel . --no-deps -w dist
+          python -m venv /tmp/wheel-check
+          /tmp/wheel-check/bin/pip install -q dist/orders_pipeline-0.1.0-py3-none-any.whl pyarrow boto3
+          cd /tmp && /tmp/wheel-check/bin/python -c "import pipeline.job, pipeline.storage; print(pipeline.job.__file__)"
+
+  template:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: s3-glue-pipeline
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install cfn-lint
+      - run: cfn-lint deploy/template.yaml
