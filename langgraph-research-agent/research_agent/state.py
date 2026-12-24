@@ -25,6 +25,7 @@ class Finding(BaseModel):
     query: str
     summary: str
     source_urls: list[str] = Field(default_factory=list)
+    error: str = ""  # why the search failed; empty when it ran (older checkpoints omit it)
 
 
 class Critique(BaseModel):

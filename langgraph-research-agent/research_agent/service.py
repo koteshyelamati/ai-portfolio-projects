@@ -26,6 +26,11 @@ class SourceOut(BaseModel):
     cited: bool
 
 
+class SearchFailure(BaseModel):
+    query: str
+    error: str
+
+
 class ResearchResult(BaseModel):
     question: str
     report: str
@@ -35,6 +40,8 @@ class ResearchResult(BaseModel):
     approved: bool
     revisions: int
     reviewer_feedback: str = ""
+    # Searches that failed (rate limits, outages): a thin answer may be the search's fault.
+    search_failures: list[SearchFailure] = []
 
 
 def to_result(state: ResearchState) -> ResearchResult:
@@ -53,6 +60,9 @@ def to_result(state: ResearchState) -> ResearchResult:
         approved=bool(critique and critique.approved),
         revisions=state.get("revision", 0),
         reviewer_feedback="" if critique is None or critique.approved else critique.feedback,
+        search_failures=[
+            SearchFailure(query=f.query, error=f.error) for f in state.get("findings", []) if f.error
+        ],
     )
 
 

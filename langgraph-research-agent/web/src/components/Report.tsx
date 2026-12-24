@@ -3,6 +3,7 @@ import { paragraphs, segments } from "../lib/citations";
 
 export function Report({ result }: { result: ResearchResult }) {
   const known = new Set(result.sources.map((s) => s.n));
+  const failures = result.search_failures ?? [];
   return (
     <article className="card report" aria-labelledby="report-title">
       <h2 id="report-title">Report</h2>
@@ -11,6 +12,21 @@ export function Report({ result }: { result: ResearchResult }) {
         {result.revisions === 1 ? "1 draft" : `${result.revisions} drafts`}
       </p>
       {!result.approved && result.reviewer_feedback && <p className="feedback">Reviewer: {result.reviewer_feedback}</p>}
+      {failures.length > 0 && (
+        <div className="feedback" role="status">
+          <p>
+            {failures.length === 1 ? "1 search" : `${failures.length} searches`} failed, so this answer may be
+            missing sources:
+          </p>
+          <ul>
+            {failures.map((f, i) => (
+              <li key={i}>
+                {f.query} — {f.error}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {paragraphs(result.answer).map((p, i) => (
         <p key={i}>
           {segments(p).map((s, j) => {

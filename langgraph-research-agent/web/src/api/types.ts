@@ -18,6 +18,13 @@ export interface ResearchResult {
   approved: boolean;
   revisions: number;
   reviewer_feedback: string;
+  /** Searches that failed (rate limits, outages); absent from older servers. */
+  search_failures?: SearchFailure[];
+}
+
+export interface SearchFailure {
+  query: string;
+  error: string;
 }
 
 export interface RunStatus {

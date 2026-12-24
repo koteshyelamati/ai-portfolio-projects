@@ -151,7 +151,7 @@ uvicorn research_agent.api:create_app --factory --port 8000
 | Endpoint | Description |
 |---|---|
 | `GET /health` | Status and configured providers |
-| `POST /research` | `{"question": "...", "review_plan": false}` (question 3–500 chars; `review_plan` defaults to `RESEARCH_REVIEW_PLAN`) → a run: `{run_id, status, question, subquestions, result}`; `result` (report, answer, numbered sources with `cited`, `approved`, `revisions`) is set once `status` is `done` |
+| `POST /research` | `{"question": "...", "review_plan": false}` (question 3–500 chars; `review_plan` defaults to `RESEARCH_REVIEW_PLAN`) → a run: `{run_id, status, question, subquestions, result}`; `result` (report, answer, numbered sources with `cited`, `approved`, `revisions`, `search_failures`) is set once `status` is `done` |
 | `POST /research/stream` | Same input; Server-Sent Events: `run` (the id), one `node` event per step, then `done` with the result, `plan` if the run paused for review, or `error` |
 | `GET /research?limit=20&cursor=…` | Run history, newest first: `{runs: [{run_id, status, question, created_at, updated_at, approved}], next_cursor}`; `limit` 1–100; pass `next_cursor` back as `cursor` for the next page (422 for anything else) |
 | `GET /research/{run_id}` | The run's status (and result when done); 404 for unknown ids |
@@ -241,6 +241,51 @@ the share of expected sources that were cited; the means are macro averages, and
 scores 0. Misses are listed under each row (`missing:` / `unexpected:`). It uses the agent's normal
 settings, so the same command scores a real model, though the labels point at the offline corpus.
 
+### Live evaluation
+
+`evals/live_questions.json` labels six questions with canonical English Wikipedia article URLs.
+`--live` scores them against live Wikipedia search with page fetching (keeping whichever LLM is
+configured). It is run on demand, not in CI:
+
+```bash
+RESEARCH_SEARCH_CONCURRENCY=1 python -m research_agent.evaluate --live --pause 45
+python -m research_agent.evaluate --live --case sse --case llm   # rerun selected questions
+```
+
+Free Wikipedia search often answers bursts with HTTP 429 or `search-too-busy`. Every result now
+lists its failed searches (`search_failures`; the CLI warns on stderr and the web UI shows them
+above the report), and in live mode a question with any failed search is reported as
+**incomplete** and left out of the means instead of dragging them to zero. Exit codes: 0 pass,
+1 below the thresholds (live defaults: precision 0.5, recall 0.7) or a question raised, 2 bad
+case file, 3 inconclusive (nothing could be scored). `--pause` spaces questions out (5 s by
+default in live mode).
+
+Run on 2026-12-24 from a rate-limited cloud environment, offline LLM (some search-failure lines trimmed):
+
+```text
+case              precision  recall  approved  revisions
+rag                    1.00    1.00       yes          1
+prompt-injection       1.00    1.00       yes          1
+sse                    0.50    1.00       yes          1
+                  incomplete: searches failed, not counted
+                  search failed: What are common use cases for server-sent events?: Wikipedia error: Search is currently too busy. ...
+                  unexpected: https://en.wikipedia.org/wiki/HTTP_cookie
+vector-database        1.00    1.00       yes          1
+                  incomplete: searches failed, not counted
+llm                    1.00    1.00       yes          1
+                  incomplete: searches failed, not counted
+websocket              0.00    0.00        no          2
+                  incomplete: searches failed, not counted
+mean                   1.00    1.00     100%       1.00
+PASS (needs precision >= 0.50, recall >= 0.70, no errors)
+scored 2 of 6; 4 incomplete
+```
+
+The first live run (before the fix below) found the agent never citing the Server-sent events
+article for "How do server-sent events work?": MediaWiki full-text search matched the question
+words ("how", "do", "work") and ranked HTTP cookie / web server pages first. Wikipedia queries
+now use the question's content words (`server-sent events`), and the article is found and cited.
+
 The first run scored precision 0.96 and recall 0.94 and pointed at two offline-model bugs: plans
 like "How does vector databases support RAG work?" (so the RAG page was never cited) and a
 summary that cited the LangChain page for "prompt injection" because of the words "prompt
@@ -262,7 +307,7 @@ research_agent/
   service.py  run lifecycle (start, status, history, plan decisions, resume, delete, prune) and progress events
   api.py      FastAPI app with SSE
   cli.py      command line
-  evaluate.py citation precision/recall over evals/questions.json
+  evaluate.py citation precision/recall over evals/questions.json (offline) or evals/live_questions.json (--live)
 web/          React + TypeScript UI (see web/README.md)
 ```
 
@@ -272,14 +317,17 @@ web/          React + TypeScript UI (see web/README.md)
 python -m pytest -q
 ```
 
-199 tests, all offline: HTTP adapters use `httpx.MockTransport`, graph tests use a scripted
+212 tests, all offline: HTTP adapters use `httpx.MockTransport`, graph tests use a scripted
 LLM to cover approval, rewrites, broken citations, follow-up research, the revision guard and
 search outages; run tests cover plan review, a run surviving a new SQLite connection, and
 resuming after a mid-run failure without redoing research, run history paging and pruning on
 in-memory, SQLite and generic checkpointers, and the search concurrency cap. CI
 runs them, plus the citation evaluation, on Python 3.11–3.13 (`.github/workflows/research-agent.yml`);
-the web UI has its own 38 tests and workflow (`research-agent-web.yml`).
+the web UI has its own 40 tests and workflow (`research-agent-web.yml`).
 
-## Next
+## Status
 
-- Evaluation cases for live Wikipedia search, scored on stable article URLs
+Complete. Possible follow-ups: show live progress when reopening a run that is running in
+another tab (poll `GET /research/{id}`), a Playwright smoke test in CI against uvicorn serving
+the build, and a larger live evaluation set once a search API without tight rate limits is
+configured (Tavily).

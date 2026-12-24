@@ -58,8 +58,8 @@ src/
 npm run lint && npm run typecheck && npm test && npm run build
 ```
 
-38 Vitest + Testing Library tests: the SSE parser, the client against a stubbed `fetch`, the
-reducer, each component, and the whole page against a scripted fake API (a streamed run,
+40 Vitest + Testing Library tests: the SSE parser, the client against a stubbed `fetch`, the
+reducer, each component (including the failed-search warning), and the whole page against a scripted fake API (a streamed run,
 plan review with a rejected then accepted edit, resume after a failure, a stream that ends
 early, opening runs from the URL and history, deleting the open run). CI:
 `.github/workflows/research-agent-web.yml`. Checked by hand in Chromium against the real API
