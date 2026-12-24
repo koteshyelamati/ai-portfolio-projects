@@ -160,6 +160,16 @@ WIKI_BUSY_CODES = {"search-too-busy", "maxlag", "ratelimited"}
 WIKI_BUSY_ATTEMPTS = 3
 
 
+def wikipedia_terms(query: str) -> str:
+    """The content words of a question, for MediaWiki full-text search.
+
+    CirrusSearch matches every word, so "How do server-sent events work?" ranks
+    pages that happen to mention "how", "do" and "work" above the article on
+    server-sent events; the bare terms find the article.
+    """
+    return " ".join(keywords(query)) or query.strip()
+
+
 class WikipediaSearch:
     """MediaWiki full-text search; no API key needed."""
 
@@ -180,7 +190,7 @@ class WikipediaSearch:
         params = {
             "action": "query",
             "list": "search",
-            "srsearch": query,
+            "srsearch": wikipedia_terms(query),
             "srlimit": max_results,
             "format": "json",
             "utf8": 1,

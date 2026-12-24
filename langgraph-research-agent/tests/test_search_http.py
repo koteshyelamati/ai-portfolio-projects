@@ -187,3 +187,22 @@ def test_other_wikipedia_errors_are_not_retried():
     with pytest.raises(SearchError, match="Unrecognized value"):
         WikipediaSearch(client=client(handler), sleep=NO_SLEEP).search("q", 1)
     assert len(calls) == 1
+
+
+def test_wikipedia_searches_on_content_words():
+    from research_agent.search import wikipedia_terms
+
+    assert wikipedia_terms("How do Server-Sent Events work?") == "server-sent events"
+    assert wikipedia_terms("What are the limitations of retrieval-augmented generation?") == (
+        "limitations retrieval-augmented generation"
+    )
+    assert wikipedia_terms("What is it?") == "What is it?"  # nothing left: send the question as is
+
+    seen = {}
+
+    def handler(request):
+        seen["srsearch"] = request.url.params["srsearch"]
+        return httpx.Response(200, json={"query": {"search": []}})
+
+    WikipediaSearch(client=client(handler), sleep=NO_SLEEP).search("How does the WebSocket protocol work?", 3)
+    assert seen["srsearch"] == "websocket protocol"
