@@ -1,0 +1,3 @@
+-r requirements-dev.txt
+# Glue 5.0 runs Spark 3.5; tests need Java 17+ on the PATH.
+pyspark>=3.5,<3.6
