@@ -3,7 +3,8 @@
     python scripts/demo.py
 
 Day 1 loads two raw files (with a duplicate update and three bad rows), day 2
-upserts status changes and re-sends one unchanged row. Prints each run's
+upserts status changes, re-sends one unchanged row and corrects one order's
+order_ts into the next day (the order moves partitions). Prints each run's
 manifest and the curated rows per partition. Needs the dev requirements.
 """
 
@@ -40,7 +41,8 @@ def main() -> int:
                                max_reject_ratio=0.2, run_id=f"demo-{day}")
             manifest = run_job(s3, config)
             summary = {k: getattr(manifest, k) for k in
-                       ("run_id", "status", "rows_valid", "rows_rejected", "duplicates_dropped", "partitions")}
+                       ("run_id", "status", "rows_valid", "rows_rejected", "duplicates_dropped", "orders_moved",
+                        "partitions", "quality")}
             print(f"== ingest {day}\n{json.dumps(summary, indent=2)}")
             if manifest.quarantine_key:
                 body = s3.get_object(Bucket=CURATED, Key=manifest.quarantine_key)["Body"].read().decode()
