@@ -165,3 +165,12 @@ def test_rebuild_cli(s3, capsys, monkeypatch):
     monkeypatch.setattr(boto3, "client", lambda *a, **k: s3)
     assert order_index.main(["--curated-bucket", CURATED]) == 0
     assert json.loads(capsys.readouterr().out) == {"orders": 1, "shards": 0, "duplicates": 0, "partitions_rewritten": 0}  # already up to date
+
+
+def test_stale_versions_are_left_out_of_the_quality_summary(s3):
+    load(s3, "a", "1.csv", row("o-1", "2026-12-24T10:00:00Z", "2026-12-24T15:00:00Z", "shipped"))
+    run(s3, "a", "r1")
+    load(s3, "b", "1.csv", row("o-1", "2026-12-23T10:00:00Z", "2026-12-24T09:00:00Z"),
+         row("o-2", "2026-12-24T10:00:00Z", "2026-12-24T10:00:00Z", amount="2.50"))
+    m = run(s3, "b", "r2")
+    assert m.quality["orders"] == 1 and m.quality["amount_by_currency"] == {"USD": "2.50"}

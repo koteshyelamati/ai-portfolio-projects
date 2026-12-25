@@ -25,7 +25,7 @@ from typing import Callable, Optional, Sequence, TextIO
 
 from . import storage
 from .order_index import OrderIndex
-from .transform import Order, Reject, by_partition, latest_by_order, parse_csv, upsert
+from .transform import Order, Reject, by_partition, latest_by_order, parse_csv, quality_summary, upsert
 
 DEFAULT_CURATED_PREFIX = "curated/orders"
 DEFAULT_QUARANTINE_PREFIX = "quarantine/orders"
@@ -84,6 +84,7 @@ class Manifest:
     written_keys: list[str] = field(default_factory=list)
     replaced_keys: list[str] = field(default_factory=list)
     quarantine_key: Optional[str] = None
+    quality: dict = field(default_factory=dict)  # see transform.quality_summary
     message: str = ""
 
 
@@ -144,6 +145,7 @@ def run_job(s3, config: JobConfig, now: Callable[[], datetime] = lambda: datetim
         s3, config.curated_bucket, config.quarantine_prefix, run_id, rejects
     )
     if manifest.reject_ratio > config.max_reject_ratio:
+        manifest.quality = quality_summary([], rejects)
         finish(
             "failed_reject_threshold",
             f"{len(rejects)} of {total} rows rejected ({manifest.reject_ratio:.1%}), over the "
@@ -175,6 +177,7 @@ def run_job(s3, config: JobConfig, now: Callable[[], datetime] = lambda: datetim
             removals.setdefault(old_day, set()).add(order.order_id)
             manifest.orders_moved += 1
 
+    manifest.quality = quality_summary((o for day in incoming.values() for o in day), rejects)
     for day in sorted(set(incoming) | set(removals)):
         existing = partitions.get(day)
         existing_keys = partitions.keys[day]
