@@ -2,30 +2,55 @@
 
 ## Active project
 
-**s3-glue-pipeline** — 🚧 in progress (started 2026-12-24). Validation + quarantine, reject-ratio
-guard, latest-version de-duplication, idempotent upserts into `dt=` Parquet partitions, run
-manifests, Glue Python shell entry + wheel, CloudFormation (buckets, job, trigger, catalog table
-with partition projection, failure alerts), moto demo and CI are done.
+None — **s3-glue-pipeline** was finished on 2026-12-25. The next run starts a new project
+(see Next steps).
 
+**s3-glue-pipeline** — ✅ complete (2026-12-25). Deploy workflow is in place but skipped
+until `PIPELINE_DEPLOY_ROLE_ARN` is set (see `s3-glue-pipeline/deploy/DEPLOY.md`).
 **langgraph-research-agent** — ✅ complete (2026-12-24).
-**react-lambda-dashboard** — ✅ complete (2026-12-20). Deploy workflow is in place but skipped
-until `DASHBOARD_DEPLOY_ROLE_ARN` is set (see `react-lambda-dashboard/deploy/DEPLOY.md`).
+**react-lambda-dashboard** — ✅ complete (2026-12-20). Deploy workflow skipped until
+`DASHBOARD_DEPLOY_ROLE_ARN` is set (see `react-lambda-dashboard/deploy/DEPLOY.md`).
 **springboot-angular-tasks** — ✅ complete (2026-12-18).
 **rag-chatbot** — ✅ complete (2026-12-16).
 
 ## Next steps
 
-1. s3-glue-pipeline: handle orders whose `order_ts` moves to another day (small `order_id → dt`
-   index in the curated bucket so the old partition's copy is removed), with moto tests
-2. An Athena-side check: a saved query / `athena_check.py` that compares the manifest's row
-   counts with `SELECT dt, count(*)` (mocked in tests), plus a data-quality summary in the manifest
-   (rows per status/currency, amount totals)
-3. A Glue Spark variant of the job that reuses `transform.py` rules for large days, tested with
-   local PySpark (Java is available here), and an OIDC deploy workflow like the dashboard's
-4. Then mark s3-glue-pipeline complete and pick the next project (e.g. a Spring Boot + Kafka /
-   AWS SQS event-driven service, or a LangChain agent with tool calling over the task API)
+1. Start the next project in a new folder: **spring-kafka-orders** — a Spring Boot 3 / Java 21
+   event-driven order service (REST → transactional outbox → Kafka or SQS, idempotent
+   consumers, dead-letter handling), Testcontainers tests, Docker Compose, and an AWS deploy
+   sketch (MSK/SQS + ECS). Day 1: domain model, REST API, outbox table + publisher, tests.
+2. Alternative if a Python/AI project is preferred: a LangChain tool-calling agent over the
+   springboot-angular-tasks REST API (create/update/query tasks in natural language), with
+   offline evals.
+3. s3-glue-pipeline follow-ups if ever needed: a real AWS run once the deploy role exists
+   (then `athena_check` on it), Iceberg tables for atomic partition swaps, DynamoDB for the
+   order index at large scale.
 
 ## Run history
+
+### 2026-12-25 — s3-glue-pipeline finished: moves, quality summary, Athena check, Spark job, deploy
+- Issues: #74 (orders that move day), #75 (quality summary), #76 (Athena check), #77 (Glue Spark job), #78 (OIDC deploy, docs, complete)
+- PR #79: sharded `order_id → dt` index (`_index/orders/shard=XX.json`, 256 shards, only
+  needed shards read/written); a newer version on another day removes the stored copy from
+  the old partition (emptied partitions deleted), an older one is ignored; partitions before
+  index, so a run stopped in between is fixed by a rerun (tested); `pipeline.order_index`
+  rebuild with `--remove-duplicates`; manifest `quality` (rows per status/currency, exact
+  per-currency totals, rejects by column, failed runs too); `pipeline.athena_check`
+  (validated SQL, polling with stop on timeout, paging, exit 0/1/2) and an Athena checks
+  workgroup (encrypted, 7-day results, 1 GiB cutoff); demo now moves A-1015 to the 25th.
+  73 tests (was 49).
+- PR #80: `pipeline/spark_job.py` + `glue/orders_spark_job.py` (Glue 5.0 / Spark 3.5):
+  `parse_csv` on executors, window de-dupe, upsert tie rules as a join, moves via a join on
+  the whole curated table, dynamic partition overwrite with `TIMESTAMP_MICROS`; tests run
+  both jobs on the same input and assert identical rows and manifest counts (passed first
+  time except a `file:/` vs `file:///` path mismatch in the quarantine key, fixed);
+  optional stack resources with a separate scoped role; `spark` CI job (Java 17, Python
+  3.11). OIDC deploy role + CloudFormation execution role (`deploy/github-oidc-role.yaml`),
+  `s3-glue-pipeline-deploy` workflow (skipped until configured), DEPLOY.md. 87 tests.
+  Project complete.
+- OPEN_SOURCE_IDEAS.md: added aws-samples/dbt-glue #673; aws-sdk-pandas #3632 re-checked
+  via goodfirstissue.org (still open/unassigned); direct GitHub issue pages couldn't be
+  fetched today
 
 ### 2026-12-24 — research agent finished (live evals); s3-glue-pipeline started
 - Issues: #65 (search failures in results), #66 (live evaluation), #67 (docs, complete), #68 (pipeline transforms), #69 (S3 storage + job), #70 (Glue job, CloudFormation, CI)
