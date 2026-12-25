@@ -139,14 +139,32 @@ def write_partition(
     pq.write_table(orders_to_table(orders, run_id), buffer, compression="snappy")
     key = partition_prefix(prefix, day) + f"part-{run_id}.parquet"
     s3.put_object(Bucket=bucket, Key=key, Body=buffer.getvalue(), ContentType="application/vnd.apache.parquet")
-    stale = [k for k in replace if k != key]
-    for start in range(0, len(stale), 1000):  # DeleteObjects takes 1000 keys at a time
-        batch = [{"Key": k} for k in stale[start:start + 1000]]
+    delete_keys(s3, bucket, [k for k in replace if k != key])
+    return key
+
+
+def delete_keys(s3, bucket: str, keys: Sequence[str]) -> None:
+    """Delete objects in batches of 1000 (the DeleteObjects limit); any failure raises."""
+    for start in range(0, len(keys), 1000):
+        batch = [{"Key": k} for k in keys[start:start + 1000]]
         response = s3.delete_objects(Bucket=bucket, Delete={"Objects": batch, "Quiet": True})
         if response.get("Errors"):
             failed = ", ".join(e["Key"] for e in response["Errors"])
             raise RuntimeError(f"could not delete replaced files: {failed}")
-    return key
+
+
+def list_partitions(s3, bucket: str, prefix: str) -> list[date]:
+    """The ``dt=`` days that have at least one Parquet file under ``prefix``."""
+    days = set()
+    root = join_key(prefix) + "/"
+    for key in list_keys(s3, bucket, root, (".parquet",)):
+        part = key[len(root):].split("/", 1)[0]
+        if part.startswith("dt="):
+            try:
+                days.add(date.fromisoformat(part[3:]))
+            except ValueError:
+                continue  # not one of ours
+    return sorted(days)
 
 
 def write_rejects(s3, bucket: str, prefix: str, run_id: str, rejects: Sequence[Reject]) -> str | None:

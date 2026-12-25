@@ -108,3 +108,27 @@ def test_write_rejects_as_json_lines(s3):
 
 def test_join_key():
     assert storage.join_key("/a/", "", "b/", "c") == "a/b/c"
+
+
+def test_list_partitions_finds_days_with_parquet_files(s3):
+    for key in ("curated/orders/dt=2026-12-25/part-a.parquet", "curated/orders/dt=2026-12-24/part-b.parquet",
+                "curated/orders/dt=2026-12-24/part-c.parquet", "curated/orders/dt=2026-12-26/_SUCCESS",
+                "curated/orders/dt=not-a-day/part.parquet", "curated/orders/other/part.parquet"):
+        put(s3, key, b"x", bucket=CURATED)
+    assert storage.list_partitions(s3, CURATED, "curated/orders") == [date(2026, 12, 24), date(2026, 12, 25)]
+    assert storage.list_partitions(s3, CURATED, "curated/none") == []
+
+
+def test_delete_keys_batches_by_1000(s3):
+    keys = [f"curated/orders/dt=2026-12-24/part-{i:04}.parquet" for i in range(1005)]
+    calls = []
+    real = s3.delete_objects
+
+    def spy(**kw):
+        calls.append(len(kw["Delete"]["Objects"]))
+        return real(**kw)
+
+    s3.delete_objects = spy
+    storage.delete_keys(s3, CURATED, keys)
+    storage.delete_keys(s3, CURATED, [])
+    assert calls == [1000, 5]
