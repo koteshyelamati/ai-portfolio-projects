@@ -214,3 +214,32 @@ def upsert(existing: Iterable[Order], incoming: Iterable[Order]) -> list[Order]:
         elif order.updated_at == current.updated_at and _business_fields(order) != _business_fields(current):
             merged[order.order_id] = order
     return sorted(merged.values(), key=lambda o: (o.order_ts, o.order_id))
+
+
+def quality_summary(accepted: Iterable[Order], rejects: Iterable[Reject]) -> dict:
+    """Counts for the run manifest, so a run can be checked without reading Parquet.
+
+    ``accepted`` is the latest version of each order this run accepted. Amount totals
+    are per currency (adding EUR to USD means nothing) and kept as exact decimal
+    strings. Each reject counts once per column it failed on.
+    """
+    statuses: dict[str, int] = {}
+    currencies: dict[str, int] = {}
+    totals: dict[str, Decimal] = {}
+    rows = 0
+    for order in accepted:
+        rows += 1
+        statuses[order.status] = statuses.get(order.status, 0) + 1
+        currencies[order.currency] = currencies.get(order.currency, 0) + 1
+        totals[order.currency] = totals.get(order.currency, Decimal("0.00")) + order.amount
+    reasons: dict[str, int] = {}
+    for reject in rejects:
+        for column in sorted({r.split(":", 1)[0] for r in reject.reasons}):
+            reasons[column] = reasons.get(column, 0) + 1
+    return {
+        "orders": rows,
+        "by_status": dict(sorted(statuses.items())),
+        "by_currency": dict(sorted(currencies.items())),
+        "amount_by_currency": {c: str(totals[c]) for c in sorted(totals)},
+        "rejects_by_column": dict(sorted(reasons.items())),
+    }
