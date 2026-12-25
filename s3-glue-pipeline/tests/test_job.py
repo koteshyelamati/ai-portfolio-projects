@@ -169,3 +169,26 @@ def test_resolve_prefix_fills_utc_dates():
     assert resolve_prefix("orders/fixed/", late_evening_in_la) == "orders/fixed/"
     with pytest.raises(ValueError, match="unknown placeholder"):
         resolve_prefix("orders/{tomorrow}/", late_evening_in_la)
+
+
+def test_manifest_has_a_quality_summary(s3):
+    put(s3, "orders/ingest_date=2026-12-24/a.csv", DAY1)
+    put(s3, "orders/ingest_date=2026-12-24/b.csv", HEADER + "o-3,c-3,yesterday,placed,USD,1.00,2026-12-24T10:00:00Z,US\n")
+    m = run_job(s3, config(run_id="r1", max_reject_ratio=0.5))
+    assert m.quality == {
+        "orders": 2,  # latest versions only: o-1 paid, o-2 placed
+        "by_status": {"paid": 1, "placed": 1},
+        "by_currency": {"USD": 2},
+        "amount_by_currency": {"USD": "15.00"},
+        "rejects_by_column": {"order_ts": 1},
+    }
+    saved = json.loads(s3.get_object(Bucket=CURATED, Key="_manifests/orders/r1.json")["Body"].read())
+    assert saved["quality"] == m.quality
+
+
+def test_failed_run_manifest_still_counts_rejects(s3):
+    put(s3, "orders/ingest_date=2026-12-24/a.csv", HEADER + "o-3,c-3,yesterday,placed,USD,-1,2026-12-24T10:00:00Z,US\n")
+    with pytest.raises(RejectThresholdExceeded) as caught:
+        run_job(s3, config(run_id="r1"))
+    assert caught.value.manifest.quality["rejects_by_column"] == {"amount": 1, "order_ts": 1}
+    assert caught.value.manifest.quality["orders"] == 0

@@ -5,11 +5,13 @@ import pytest
 
 from pipeline.transform import (
     Order,
+    Reject,
     by_partition,
     latest_by_order,
     parse_amount,
     parse_csv,
     parse_timestamp,
+    quality_summary,
     upsert,
     validate_row,
 )
@@ -156,3 +158,26 @@ def test_upsert_prefers_newer_and_keeps_lineage_for_unchanged_resends():
     assert upsert([newer], [stored])[0].source_key == "late.csv"
     assert upsert([stored], [newer, older])[0].source_key == "late.csv"
     assert [o.order_id for o in upsert([stored], [make("o-0", "2026-12-24T10:00:00Z")])] == ["o-0", "o-1"]
+
+
+def test_quality_summary_counts_and_exact_totals():
+    data = (
+        "order_id,customer_id,order_ts,status,currency,amount,updated_at\n"
+        "o-1,c-1,2026-12-24T10:00:00Z,paid,USD,0.10,2026-12-24T10:00:00Z\n"
+        "o-2,c-1,2026-12-24T10:00:00Z,paid,USD,0.20,2026-12-24T10:00:00Z\n"
+        "o-3,c-1,2026-12-24T10:00:00Z,placed,eur,9999999999.99,2026-12-24T10:00:00Z\n"
+        "o-4,c-1,2026-12-24T10:00:00,refunded,USD,1,2026-12-24T10:00:00Z\n"
+        "o-5,c-1,2026-12-24T10:00:00Z,paid,USD,-1,2026-12-24T10:00:00Z\n"
+    ).encode()
+    orders, rejects = parse_csv(data, "k")
+    summary = quality_summary(orders, rejects + [Reject("bad.csv", 0, ("file: not UTF-8",))])
+    assert summary == {
+        "orders": 3,
+        "by_status": {"paid": 2, "placed": 1},
+        "by_currency": {"EUR": 1, "USD": 2},
+        "amount_by_currency": {"EUR": "9999999999.99", "USD": "0.30"},  # not 0.30000000000000004
+        "rejects_by_column": {"amount": 1, "file": 1, "order_ts": 1, "status": 1},
+    }
+    assert quality_summary([], []) == {
+        "orders": 0, "by_status": {}, "by_currency": {}, "amount_by_currency": {}, "rejects_by_column": {},
+    }

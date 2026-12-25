@@ -113,6 +113,13 @@ Resources:
       OwnershipControls:
         Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
       VersioningConfiguration: { Status: Enabled }
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-athena-results
+            Status: Enabled
+            Prefix: athena-results/
+            ExpirationInDays: 7
+            NoncurrentVersionExpiration: { NoncurrentDays: 1 }
 
   RawBucketPolicy:
     Type: AWS::S3::BucketPolicy
@@ -191,11 +198,16 @@ Resources:
                 Effect: Allow
                 Action: s3:ListBucket
                 Resource: !GetAtt CuratedBucket.Arn
-                Condition: { StringLike: { "s3:prefix": ["curated/orders/*"] } }
+                # Listing the index prefix lets a missing shard read as 404 rather than 403.
+                Condition: { StringLike: { "s3:prefix": ["curated/orders/*", "_index/orders/*"] } }
               - Sid: WriteCurated
                 Effect: Allow
                 Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
                 Resource: !Sub "${CuratedBucket.Arn}/curated/orders/*"
+              - Sid: ReadWriteOrderIndex
+                Effect: Allow
+                Action: [s3:GetObject, s3:PutObject]
+                Resource: !Sub "${CuratedBucket.Arn}/_index/orders/*"
               - Sid: WriteQuarantineAndManifests
                 Effect: Allow
                 Action: s3:PutObject
@@ -299,6 +311,21 @@ Resources:
             - { Name: source_line, Type: int }
             - { Name: run_id, Type: string }
 
+  # Where pipeline.athena_check runs its row-count queries: results are encrypted and
+  # expire after a week, and a runaway query is cut off at 1 GiB scanned.
+  ChecksWorkGroup:
+    Type: AWS::Athena::WorkGroup
+    Properties:
+      Name: !Sub "${ProjectName}-checks"
+      State: ENABLED
+      WorkGroupConfiguration:
+        EnforceWorkGroupConfiguration: true
+        PublishCloudWatchMetricsEnabled: true
+        BytesScannedCutoffPerQuery: 1073741824
+        ResultConfiguration:
+          OutputLocation: !Sub "s3://${ArtifactsBucket}/athena-results/"
+          EncryptionConfiguration: { EncryptionOption: SSE_S3 }
+
   FailureTopic:
     Type: AWS::SNS::Topic
     Properties:
@@ -357,3 +384,6 @@ Outputs:
     Value: !Ref CatalogDatabase
   FailureTopicArn:
     Value: !Ref FailureTopic
+  ChecksWorkGroupName:
+    Value: !Ref ChecksWorkGroup
+    Description: Pass as --workgroup to python -m pipeline.athena_check

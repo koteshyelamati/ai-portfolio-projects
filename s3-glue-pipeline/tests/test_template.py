@@ -9,7 +9,9 @@ import pytest
 import yaml
 
 from pipeline import storage
-from pipeline.job import DEFAULT_CURATED_PREFIX, DEFAULT_MANIFEST_PREFIX, DEFAULT_QUARANTINE_PREFIX
+from pipeline.job import (
+    DEFAULT_CURATED_PREFIX, DEFAULT_INDEX_PREFIX, DEFAULT_MANIFEST_PREFIX, DEFAULT_QUARANTINE_PREFIX,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -79,8 +81,10 @@ def test_job_role_is_scoped_to_the_pipeline_prefixes(template):
 
 def test_role_prefixes_match_the_job_defaults(template):
     text = str(_statements(template))
-    for prefix in (DEFAULT_CURATED_PREFIX, DEFAULT_QUARANTINE_PREFIX, DEFAULT_MANIFEST_PREFIX):
+    for prefix in (DEFAULT_CURATED_PREFIX, DEFAULT_QUARANTINE_PREFIX, DEFAULT_MANIFEST_PREFIX, DEFAULT_INDEX_PREFIX):
         assert f"/{prefix}/*" in text, prefix
+    listed = next(s for s in _statements(template) if s["Sid"] == "ListCurated")["Condition"]["StringLike"]["s3:prefix"]
+    assert f"{DEFAULT_INDEX_PREFIX}/*" in listed
     assert "RawPrefixTemplate" in str(template["Resources"]["CurateJob"])
     assert template["Parameters"]["RawPrefixTemplate"]["Default"].startswith("orders/")  # inside ReadRaw
 
@@ -129,3 +133,16 @@ def test_failures_reach_the_topic(template):
     assert rule["EventPattern"]["detail"]["jobName"] == [{"Ref": "CurateJob"}]
     assert "FAILED" in rule["EventPattern"]["detail"]["state"]
     assert rule["Targets"][0]["Arn"] == {"Ref": "FailureTopic"}
+
+
+def test_checks_workgroup_keeps_results_private_and_short_lived(template):
+    config = template["Resources"]["ChecksWorkGroup"]["Properties"]["WorkGroupConfiguration"]
+    assert config["EnforceWorkGroupConfiguration"] is True
+    results = config["ResultConfiguration"]
+    assert results["OutputLocation"] == {"Fn::Sub": "s3://${ArtifactsBucket}/athena-results/"}
+    assert results["EncryptionConfiguration"]["EncryptionOption"] in ("SSE_S3", "SSE_KMS")
+    assert 0 < config["BytesScannedCutoffPerQuery"] <= 10 * 1024**3
+    rules = template["Resources"]["ArtifactsBucket"]["Properties"]["LifecycleConfiguration"]["Rules"]
+    assert any(r["Prefix"] == "athena-results/" and r["ExpirationInDays"] <= 30 for r in rules)
+    # The job role never needs Athena; the check runs with the operator's credentials.
+    assert "athena:" not in str(_statements(template))
