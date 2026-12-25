@@ -191,11 +191,16 @@ Resources:
                 Effect: Allow
                 Action: s3:ListBucket
                 Resource: !GetAtt CuratedBucket.Arn
-                Condition: { StringLike: { "s3:prefix": ["curated/orders/*"] } }
+                # Listing the index prefix lets a missing shard read as 404 rather than 403.
+                Condition: { StringLike: { "s3:prefix": ["curated/orders/*", "_index/orders/*"] } }
               - Sid: WriteCurated
                 Effect: Allow
                 Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
                 Resource: !Sub "${CuratedBucket.Arn}/curated/orders/*"
+              - Sid: ReadWriteOrderIndex
+                Effect: Allow
+                Action: [s3:GetObject, s3:PutObject]
+                Resource: !Sub "${CuratedBucket.Arn}/_index/orders/*"
               - Sid: WriteQuarantineAndManifests
                 Effect: Allow
                 Action: s3:PutObject

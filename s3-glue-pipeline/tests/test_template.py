@@ -9,7 +9,9 @@ import pytest
 import yaml
 
 from pipeline import storage
-from pipeline.job import DEFAULT_CURATED_PREFIX, DEFAULT_MANIFEST_PREFIX, DEFAULT_QUARANTINE_PREFIX
+from pipeline.job import (
+    DEFAULT_CURATED_PREFIX, DEFAULT_INDEX_PREFIX, DEFAULT_MANIFEST_PREFIX, DEFAULT_QUARANTINE_PREFIX,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -79,8 +81,10 @@ def test_job_role_is_scoped_to_the_pipeline_prefixes(template):
 
 def test_role_prefixes_match_the_job_defaults(template):
     text = str(_statements(template))
-    for prefix in (DEFAULT_CURATED_PREFIX, DEFAULT_QUARANTINE_PREFIX, DEFAULT_MANIFEST_PREFIX):
+    for prefix in (DEFAULT_CURATED_PREFIX, DEFAULT_QUARANTINE_PREFIX, DEFAULT_MANIFEST_PREFIX, DEFAULT_INDEX_PREFIX):
         assert f"/{prefix}/*" in text, prefix
+    listed = next(s for s in _statements(template) if s["Sid"] == "ListCurated")["Condition"]["StringLike"]["s3:prefix"]
+    assert f"{DEFAULT_INDEX_PREFIX}/*" in listed
     assert "RawPrefixTemplate" in str(template["Resources"]["CurateJob"])
     assert template["Parameters"]["RawPrefixTemplate"]["Default"].startswith("orders/")  # inside ReadRaw
 

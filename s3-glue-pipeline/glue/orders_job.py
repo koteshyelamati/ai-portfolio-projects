@@ -12,7 +12,9 @@ import sys
 from typing import Dict, List, Optional, Sequence
 
 REQUIRED = ["raw_bucket", "raw_prefix", "curated_bucket"]
-OPTIONAL = ["curated_prefix", "quarantine_prefix", "manifest_prefix", "max_reject_ratio", "run_id"]
+OPTIONAL = [
+    "curated_prefix", "quarantine_prefix", "manifest_prefix", "index_prefix", "max_reject_ratio", "run_id",
+]
 
 
 def resolved_options(argv: Sequence[str], names: Sequence[str]) -> Dict[str, str]:
