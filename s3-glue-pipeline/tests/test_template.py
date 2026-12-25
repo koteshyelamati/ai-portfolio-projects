@@ -130,7 +130,8 @@ def test_partition_projection_matches_the_writer(template):
 
 def test_failures_reach_the_topic(template):
     rule = template["Resources"]["JobFailedRule"]["Properties"]
-    assert rule["EventPattern"]["detail"]["jobName"] == [{"Ref": "CurateJob"}]
+    assert rule["EventPattern"]["detail"]["jobName"] == {"Fn::If": [
+        "HasSparkJob", [{"Ref": "CurateJob"}, {"Ref": "SparkCurateJob"}], [{"Ref": "CurateJob"}]]}
     assert "FAILED" in rule["EventPattern"]["detail"]["state"]
     assert rule["Targets"][0]["Arn"] == {"Ref": "FailureTopic"}
 
@@ -146,3 +147,32 @@ def test_checks_workgroup_keeps_results_private_and_short_lived(template):
     assert any(r["Prefix"] == "athena-results/" and r["ExpirationInDays"] <= 30 for r in rules)
     # The job role never needs Athena; the check runs with the operator's credentials.
     assert "athena:" not in str(_statements(template))
+
+
+def _role_statements(template, role):
+    props = template["Resources"][role]["Properties"]
+    return [s for p in props["Policies"] for s in p["PolicyDocument"]["Statement"]]
+
+
+def test_spark_job_is_optional_and_scoped(template):
+    for name in ("SparkJobRole", "SparkCurateJob"):
+        assert template["Resources"][name]["Condition"] == "HasSparkJob"
+    assert template["Parameters"]["EnableSparkJob"]["Default"] == "false"
+    statements = _role_statements(template, "SparkJobRole")
+    for statement in statements:
+        actions = statement["Action"] if isinstance(statement["Action"], list) else [statement["Action"]]
+        assert not any(a in ("*", "s3:*") for a in actions), statement["Sid"]
+        if "s3:DeleteObject" in actions:
+            resources = statement["Resource"] if isinstance(statement["Resource"], list) else [statement["Resource"]]
+            for resource in resources:
+                text = resource["Fn::Sub"]
+                assert "RawBucket" not in text, statement["Sid"]  # never deletes raw data
+    job = template["Resources"]["SparkCurateJob"]["Properties"]
+    assert job["Command"]["Name"] == "glueetl" and job["GlueVersion"] == "5.0"
+    assert job["ExecutionProperty"]["MaxConcurrentRuns"] == 1
+    spec = importlib.util.spec_from_file_location("orders_spark_job", ROOT / "glue" / "orders_spark_job.py")
+    entry = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(entry)
+    ours = {k[2:] for k in job["DefaultArguments"] if k[2:].islower() and "_" in k[2:]}
+    assert set(entry.REQUIRED) <= ours <= set(entry.REQUIRED) | set(entry.OPTIONAL)
+    assert "orders_spark_job.py" in job["Command"]["ScriptLocation"]["Fn::Sub"]
