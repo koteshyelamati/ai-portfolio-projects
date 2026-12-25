@@ -1,0 +1,100 @@
+name: s3-glue-pipeline-deploy
+
+# Checks the deploy templates on every PR. Deploys main to AWS through a GitHub OIDC
+# role (no stored keys) only when the PIPELINE_DEPLOY_ROLE_ARN variable is set.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "s3-glue-pipeline/**"
+      - ".github/workflows/s3-glue-pipeline-deploy.yml"
+  pull_request:
+    paths:
+      - "s3-glue-pipeline/deploy/**"
+      - ".github/workflows/s3-glue-pipeline-deploy.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: s3-glue-pipeline-deploy-${{ github.ref }}
+  cancel-in-progress: false # never interrupt a CloudFormation update halfway
+
+env:
+  PROJECT: ${{ vars.PIPELINE_PROJECT_NAME || 'orders-pipeline' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: s3-glue-pipeline
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: s3-glue-pipeline/requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - run: cfn-lint deploy/*.yaml
+      - run: python -m pytest -q tests/test_template.py tests/test_deploy_role.py
+
+  deploy:
+    needs: check
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.PIPELINE_DEPLOY_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    environment: pipeline-production
+    permissions:
+      contents: read
+      id-token: write # OIDC token for sts:AssumeRoleWithWebIdentity
+    env:
+      AWS_REGION: ${{ vars.PIPELINE_AWS_REGION || 'eu-west-1' }}
+    defaults:
+      run:
+        working-directory: s3-glue-pipeline
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.PIPELINE_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Deploy the stack
+        run: |
+          aws cloudformation deploy --no-fail-on-empty-changeset \
+            --stack-name "$PROJECT" --template-file deploy/template.yaml \
+            --role-arn "${{ vars.PIPELINE_EXECUTION_ROLE_ARN }}" \
+            --capabilities CAPABILITY_IAM \
+            --parameter-overrides "ProjectName=$PROJECT" \
+              "EnableSparkJob=${{ vars.PIPELINE_ENABLE_SPARK_JOB || 'false' }}" \
+              ${{ vars.PIPELINE_ALARM_EMAIL && format('AlarmEmail={0}', vars.PIPELINE_ALARM_EMAIL) || '' }}
+
+      - name: Build and upload the job code
+        run: |
+          pip install build
+          python -m build --wheel --outdir dist
+          bucket=$(aws cloudformation describe-stacks --stack-name "$PROJECT" \
+            --query "Stacks[0].Outputs[?OutputKey=='ArtifactsBucketName'].OutputValue" --output text)
+          aws s3 cp dist/orders_pipeline-0.1.0-py3-none-any.whl "s3://$bucket/artifacts/"
+          aws s3 cp glue/orders_job.py "s3://$bucket/glue/orders_job.py"
+          aws s3 cp glue/orders_spark_job.py "s3://$bucket/glue/orders_spark_job.py"
+
+      - name: Smoke test
+        run: |
+          # The job must point at the code just uploaded.
+          script=$(aws glue get-job --job-name "$PROJECT-curate-orders" --query Job.Command.ScriptLocation --output text)
+          aws s3 cp "$script" - | cmp - glue/orders_job.py
+          echo "Deployed $PROJECT ($GITHUB_SHA) to $AWS_REGION" >> "$GITHUB_STEP_SUMMARY"
+
+  not-configured:
+    needs: check
+    if: github.event_name != 'pull_request' && vars.PIPELINE_DEPLOY_ROLE_ARN == ''
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "::notice::Deploy skipped - set PIPELINE_DEPLOY_ROLE_ARN (see s3-glue-pipeline/deploy/DEPLOY.md)"

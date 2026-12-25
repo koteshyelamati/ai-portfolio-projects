@@ -35,6 +35,17 @@ Parameters:
     Type: Number
     Default: 30
     MinValue: 1
+  EnableSparkJob:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: Also create the Glue Spark version of the job (for days too big for the shell job)
+  SparkWorkers:
+    Type: Number
+    Default: 2
+    MinValue: 2
+    MaxValue: 50
+    Description: G.1X workers for the Spark job
   AlarmEmail:
     Type: String
     Default: ""
@@ -42,6 +53,7 @@ Parameters:
 
 Conditions:
   HasAlarmEmail: !Not [!Equals [!Ref AlarmEmail, ""]]
+  HasSparkJob: !Equals [!Ref EnableSparkJob, "true"]
 
 Resources:
   RawBucket:
@@ -254,6 +266,100 @@ Resources:
         "--curated_bucket": !Ref CuratedBucket
         "--max_reject_ratio": !Ref MaxRejectRatio
 
+  # The Spark job writes through Spark's committers (staging files, overwrite of a
+  # run's quarantine folder), so its role may delete under its own prefixes; it never
+  # touches the raw data. Both jobs read-modify-write partitions: run one per table.
+  SparkJobRole:
+    Type: AWS::IAM::Role
+    Condition: HasSparkJob
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: glue.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref AWS::AccountId }
+      Policies:
+        - PolicyName: pipeline-spark
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ListRaw
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt RawBucket.Arn
+                Condition: { StringLike: { "s3:prefix": ["orders/*"] } }
+              - Sid: ReadRaw
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub "${RawBucket.Arn}/orders/*"
+              - Sid: ListCurated
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt CuratedBucket.Arn
+                Condition:
+                  StringLike: { "s3:prefix": ["curated/orders*", "quarantine/orders*", "_manifests/orders*"] }
+              - Sid: WriteCurated
+                Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
+                Resource:
+                  - !Sub "${CuratedBucket.Arn}/curated/orders/*"
+                  - !Sub "${CuratedBucket.Arn}/quarantine/orders/*"
+                  - !Sub "${CuratedBucket.Arn}/_manifests/orders/*"
+              - Sid: ListArtifacts
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt ArtifactsBucket.Arn
+                Condition: { StringLike: { "s3:prefix": ["glue-temp/*"] } }
+              - Sid: ReadArtifacts
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: [!Sub "${ArtifactsBucket.Arn}/glue/*", !Sub "${ArtifactsBucket.Arn}/artifacts/*"]
+              - Sid: TempDir
+                Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
+                Resource: !Sub "${ArtifactsBucket.Arn}/glue-temp/*"
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogGroup, logs:CreateLogStream, logs:PutLogEvents]
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws-glue/*"
+              - Sid: JobMetrics
+                Effect: Allow
+                Action: cloudwatch:PutMetricData
+                Resource: "*"
+                Condition: { StringEquals: { "cloudwatch:namespace": "Glue" } }
+
+  SparkCurateJob:
+    Type: AWS::Glue::Job
+    Condition: HasSparkJob
+    Properties:
+      Name: !Sub "${ProjectName}-curate-orders-spark"
+      Description: Spark version of the curate job (same rules, for large days); not scheduled
+      Role: !GetAtt SparkJobRole.Arn
+      GlueVersion: "5.0"
+      Command:
+        Name: glueetl
+        PythonVersion: "3"
+        ScriptLocation: !Sub "s3://${ArtifactsBucket}/glue/orders_spark_job.py"
+      WorkerType: G.1X
+      NumberOfWorkers: !Ref SparkWorkers
+      Timeout: 120
+      MaxRetries: 0
+      ExecutionProperty: { MaxConcurrentRuns: 1 }
+      DefaultArguments:
+        "--job-language": python
+        "--extra-py-files": !Sub "s3://${ArtifactsBucket}/${PipelineWheelKey}"
+        "--TempDir": !Sub "s3://${ArtifactsBucket}/glue-temp/"
+        "--enable-metrics": "true"
+        "--enable-continuous-cloudwatch-log": "true"
+        "--raw_bucket": !Ref RawBucket
+        "--raw_prefix": !Ref RawPrefixTemplate
+        "--curated_bucket": !Ref CuratedBucket
+        "--max_reject_ratio": !Ref MaxRejectRatio
+
   DailyTrigger:
     Type: AWS::Glue::Trigger
     Properties:
@@ -363,7 +469,7 @@ Resources:
         source: [aws.glue]
         detail-type: [Glue Job State Change]
         detail:
-          jobName: [!Ref CurateJob]
+          jobName: !If [HasSparkJob, [!Ref CurateJob, !Ref SparkCurateJob], [!Ref CurateJob]]
           state: [FAILED, TIMEOUT, ERROR]
       Targets:
         - Id: failure-topic
@@ -384,6 +490,9 @@ Outputs:
     Value: !Ref CatalogDatabase
   FailureTopicArn:
     Value: !Ref FailureTopic
+  SparkJobName:
+    Condition: HasSparkJob
+    Value: !Ref SparkCurateJob
   ChecksWorkGroupName:
     Value: !Ref ChecksWorkGroup
     Description: Pass as --workgroup to python -m pipeline.athena_check

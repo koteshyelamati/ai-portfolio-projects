@@ -127,6 +127,30 @@ values are validated before they go into the SQL. The stack's `…-checks` workg
 results encrypted in the artifacts bucket for 7 days and cuts queries off at 1 GiB
 scanned; the check runs with your credentials, the job role has no Athena access.
 
+## The Spark job (large days)
+
+`pipeline/spark_job.py` is the same job on Spark, for Glue 5.0 (Spark 3.5), created when the
+stack's `EnableSparkJob` is `true` (`glue/orders_spark_job.py` takes the same arguments).
+
+- Files are parsed **on the executors with `transform.parse_csv`**, so validation and reject
+  reasons are exactly the shell job's.
+- The latest version per order is a window over `updated_at`, then file and line; the
+  upsert tie rules (newer wins; on a tie, the incoming row only if it differs) are a join
+  against the stored rows.
+- Instead of the order index it joins with the whole curated table (Parquet reads only the
+  needed columns), so moves between days are handled too.
+- Only changed `dt=` partitions are rewritten (dynamic partition overwrite, one file per
+  partition, `TIMESTAMP_MICROS` so the files have the shell job's Arrow schema); a
+  partition whose last order moved away is deleted. The reject guard runs before any
+  curated write; rejects go to `quarantine/orders/run_id=<id>/` as JSON Lines; the manifest,
+  including the quality summary, is the shell job's.
+
+`tests/test_spark_job.py` runs both jobs on the same input — the sample days, reruns, tie
+breaks, duplicates, stale and real moves, emptied partitions, the reject threshold with a
+gzip file, no input — and asserts that the curated rows and the manifests' counts are
+identical, and that the shell job can read what the Spark job wrote. Run one job per table
+at a time; the Spark job doesn't update the order index, so rebuild it before switching back.
+
 ## Curated schema
 
 | Column | Parquet | Glue / Athena |
@@ -152,7 +176,8 @@ cd s3-glue-pipeline
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
 
-python -m pytest -q        # 73 tests, S3 mocked with moto
+python -m pytest -q        # 87 tests, S3 mocked with moto (the 7 Spark ones skip without pyspark)
+pip install -r requirements-spark.txt   # optional: PySpark 3.5 (needs Java 17+) for the Spark job tests
 python scripts/demo.py     # end-to-end run over sample-data/ on an in-process S3
 ```
 
@@ -189,6 +214,10 @@ arguments.
 
 ## Deploy to AWS
 
+The `s3-glue-pipeline-deploy` workflow deploys `main` through a GitHub OIDC role once
+`PIPELINE_DEPLOY_ROLE_ARN` is set — see [deploy/DEPLOY.md](deploy/DEPLOY.md) for the roles,
+variables and what a deploy does. By hand:
+
 `deploy/template.yaml` creates:
 
 - **raw**, **curated** and **artifacts** buckets: SSE-S3 with bucket keys, all public
@@ -204,6 +233,8 @@ arguments.
   and Glue metrics
 - a Glue database and `orders` table with partition projection on `dt`, so new days are
   queryable in Athena without a crawler or `MSCK REPAIR TABLE`
+- optionally (`EnableSparkJob=true`) the Glue 5.0 Spark job with its own role, not
+  scheduled — start it for days too big for the shell job
 - an Athena workgroup for `pipeline.athena_check` (encrypted results that expire after 7
   days, 1 GiB scan cutoff)
 - an EventBridge rule that sends FAILED / TIMEOUT / ERROR runs to an encrypted SNS topic,
@@ -219,6 +250,7 @@ ARTIFACTS=$(aws cloudformation describe-stacks --stack-name $STACK \
 pip wheel . --no-deps -w dist
 aws s3 cp dist/orders_pipeline-0.1.0-py3-none-any.whl s3://$ARTIFACTS/artifacts/
 aws s3 cp glue/orders_job.py s3://$ARTIFACTS/glue/orders_job.py
+aws s3 cp glue/orders_spark_job.py s3://$ARTIFACTS/glue/orders_spark_job.py
 
 # Load a day and run once by hand (the trigger runs daily at 02:17 UTC for {yesterday})
 aws s3 cp sample-data/orders/ s3://<raw-bucket>/orders/ --recursive
@@ -240,15 +272,19 @@ pipeline/
   job.py        the run (manifest, reject guard, moves, upsert per partition) and its CLI
   order_index.py  sharded order_id → dt index, rebuild CLI
   athena_check.py Athena row counts vs a run manifest
-glue/orders_job.py   Glue entry: maps --raw_bucket style arguments onto pipeline.job
+  spark_job.py  the same job on Spark (Glue 5.0), reusing transform.parse_csv
+glue/orders_job.py   Glue Python shell entry: maps --raw_bucket style arguments onto pipeline.job
+glue/orders_spark_job.py  Glue Spark entry: the same arguments onto pipeline.spark_job
 deploy/template.yaml CloudFormation stack
+deploy/github-oidc-role.yaml  OIDC deploy role + CloudFormation execution role (see DEPLOY.md)
 scripts/demo.py      end-to-end demo on moto
 sample-data/         two days of raw files
 ```
 
 ## Tests
 
-73 tests on Python 3.9 (Glue's runtime) and 3.12–3.13: validation rules and their messages,
+87 tests on Python 3.9 (Glue's runtime) and 3.12–3.13, plus the Spark tests on Python 3.11
+/ Java 17 / PySpark 3.5 (Glue 5.0's versions): validation rules and their messages,
 CSV edge cases (BOM, CRLF, extra cells, bad headers, non-UTF-8), de-duplication and upsert
 tie-breaking, S3 pagination, gzip and size limits, Parquet round trips with decimals and
 UTC timestamps, partition replacement order and failed deletes, full runs on moto
@@ -256,13 +292,14 @@ UTC timestamps, partition replacement order and failed deletes, full runs on mot
 untouched, no input), orders moving between days (moves, moving back, stale versions for
 another day, emptied partitions, a run stopped before the index was saved, index rebuild
 and duplicate removal), quality summaries with exact totals, the Athena check against a
-stubbed client (polling, paging, timeouts, SQL validation, mismatches), the Glue argument
-mapping, and the CloudFormation checks.
+stubbed client (polling, paging, timeouts, SQL validation, mismatches), the Spark job
+against the shell job, the Glue argument mapping of both entry scripts, and the
+CloudFormation and deploy-role checks.
 
 ## Limits and next steps
 
 - A Glue Python shell job holds the input in memory (objects over 512 MiB are refused);
-  for larger days the same `transform` rules could run in a Glue Spark job.
+  larger days go to the Spark job, which is started by hand (no automatic switch).
 - Readers listing a partition during a rewrite can briefly see two files; Apache Iceberg
   tables would make the swap atomic.
 - The order index lives in 256 JSON shards; at tens of millions of orders each shard read
