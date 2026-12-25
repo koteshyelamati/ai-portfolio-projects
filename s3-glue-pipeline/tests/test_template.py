@@ -133,3 +133,16 @@ def test_failures_reach_the_topic(template):
     assert rule["EventPattern"]["detail"]["jobName"] == [{"Ref": "CurateJob"}]
     assert "FAILED" in rule["EventPattern"]["detail"]["state"]
     assert rule["Targets"][0]["Arn"] == {"Ref": "FailureTopic"}
+
+
+def test_checks_workgroup_keeps_results_private_and_short_lived(template):
+    config = template["Resources"]["ChecksWorkGroup"]["Properties"]["WorkGroupConfiguration"]
+    assert config["EnforceWorkGroupConfiguration"] is True
+    results = config["ResultConfiguration"]
+    assert results["OutputLocation"] == {"Fn::Sub": "s3://${ArtifactsBucket}/athena-results/"}
+    assert results["EncryptionConfiguration"]["EncryptionOption"] in ("SSE_S3", "SSE_KMS")
+    assert 0 < config["BytesScannedCutoffPerQuery"] <= 10 * 1024**3
+    rules = template["Resources"]["ArtifactsBucket"]["Properties"]["LifecycleConfiguration"]["Rules"]
+    assert any(r["Prefix"] == "athena-results/" and r["ExpirationInDays"] <= 30 for r in rules)
+    # The job role never needs Athena; the check runs with the operator's credentials.
+    assert "athena:" not in str(_statements(template))
