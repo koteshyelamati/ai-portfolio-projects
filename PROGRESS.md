@@ -2,8 +2,11 @@
 
 ## Active project
 
-None — **s3-glue-pipeline** was finished on 2026-12-25. The next run starts a new project
-(see Next steps).
+**spring-kafka-orders** — 🚧 in progress (started 2026-12-26). Event-driven order service
+(Spring Boot 3.5 / Java 21): REST API with Idempotency-Key, transactional outbox → Kafka relay,
+idempotent payment consumer with retries + DLT. Day 1 is merged (PR #87); CI runs `mvn verify`
+(46 tests, incl. PostgreSQL via Testcontainers) and a Docker Compose smoke test against real
+Kafka + PostgreSQL.
 
 **s3-glue-pipeline** — ✅ complete (2026-12-25). Deploy workflow is in place but skipped
 until `PIPELINE_DEPLOY_ROLE_ARN` is set (see `s3-glue-pipeline/deploy/DEPLOY.md`).
@@ -15,18 +18,45 @@ until `PIPELINE_DEPLOY_ROLE_ARN` is set (see `s3-glue-pipeline/deploy/DEPLOY.md`
 
 ## Next steps
 
-1. Start the next project in a new folder: **spring-kafka-orders** — a Spring Boot 3 / Java 21
-   event-driven order service (REST → transactional outbox → Kafka or SQS, idempotent
-   consumers, dead-letter handling), Testcontainers tests, Docker Compose, and an AWS deploy
-   sketch (MSK/SQS + ECS). Day 1: domain model, REST API, outbox table + publisher, tests.
-2. Alternative if a Python/AI project is preferred: a LangChain tool-calling agent over the
-   springboot-angular-tasks REST API (create/update/query tasks in natural language), with
-   offline evals.
-3. s3-glue-pipeline follow-ups if ever needed: a real AWS run once the deploy role exists
-   (then `athena_check` on it), Iceberg tables for atomic partition swaps, DynamoDB for the
-   order index at large scale.
+1. spring-kafka-orders day 2 — operations: outbox housekeeping (delete sent rows after a
+   retention period, in batches), Micrometer metrics (outbox lag / oldest unsent age, relay
+   failures, DLT count, payment outcomes) exposed at `/actuator/prometheus`, a DLT replay
+   endpoint or CLI (re-publish a dead-lettered record after a fix, guarded by eventId
+   de-dupe), and an order projection consumer that uses `orderVersion` to drop stale snapshots.
+2. spring-kafka-orders day 3 — AWS: CloudFormation for ECS Fargate + RDS PostgreSQL + Amazon
+   MSK Serverless (IAM auth via `aws-msk-iam-auth`), OIDC deploy workflow skipped until a role
+   is configured (same pattern as the other projects), DEPLOY.md; then mark complete.
+3. After that, the alternative Python/AI project: a LangChain tool-calling agent over the
+   springboot-angular-tasks REST API, with offline evals.
 
 ## Run history
+
+### 2026-12-26 — spring-kafka-orders started: API, outbox, Kafka relay, idempotent consumer, DLT
+- Issues: #82 (scaffold, domain, schema), #83 (REST API + idempotency), #84 (outbox + relay), #85 (idempotent consumer + DLT), #86 (CI, Compose, README)
+- PR #87: `Order` aggregate (2-dp totals, PLACED → CONFIRMED / CANCELLED, confirmed can still be
+  cancelled), Flyway V1 (orders, order_lines, outbox, processed_events) on H2 and PostgreSQL.
+  API: `POST /orders` with `Idempotency-Key` (canonical SHA-256 fingerprint; 201 / 200 +
+  `Idempotent-Replayed` / 422 on reuse; the loser of a concurrent unique-key race re-reads the
+  winner — 4 parallel requests → 1 order, tested), get, list by status (newest first, size ≤ 100),
+  cancel (409 on illegal transitions), RFC 7807 with per-field errors. Outbox written in the same
+  transaction (`Propagation.MANDATORY`); relay sends in id order with key = order id and
+  `eventId`/`eventType` headers, marks sent after the ack, stops at the first failure, records
+  attempts + truncated error, locks `FOR UPDATE` without SKIP LOCKED (second relay waits, then
+  gets nothing — tested on PostgreSQL 16 and H2). Payment consumer: `processed_events` row +
+  order change + next outbox event in one transaction, decline above a limit, skip cancelled
+  orders; `DefaultErrorHandler` fixed back-off → `orders.events.DLT` on the same partition,
+  invalid records/missing orders not retried. Embedded-Kafka end-to-end test (confirm, decline,
+  redelivery handled once — waits on the group's committed offsets — poison record → DLT and
+  consumer keeps going). Docker-free runner (`mvn spring-boot:test-run` with an embedded KRaft
+  broker), `scripts/smoke-test.sh` (passed locally and in CI), Dockerfile, Compose (PostgreSQL 16
+  + apache/kafka 3.9.1 KRaft), `spring-kafka-orders` workflow. 46 tests.
+  Caught while building: primitive `@Version` + assigned UUID made `save()` select + merge and
+  bump the version to 1 (now `Long`); the constrained header param made Spring validate the
+  whole method, collapsing body errors into one `request` error (now per field); CI's
+  Testcontainers pull failed after 7 min on ECR Public "Data limit exceeded" (now pre-pulled
+  with a Docker Hub fallback, `scripts/pull-image.sh`).
+- OPEN_SOURCE_IDEAS.md: added spring-kafka #5061 (share container + ErrorHandlingDeserializer)
+  and InditexTech/scs-outbox #165 (toolchain update in a Spring outbox library); both ask-first
 
 ### 2026-12-25 — s3-glue-pipeline finished: moves, quality summary, Athena check, Spark job, deploy
 - Issues: #74 (orders that move day), #75 (quality summary), #76 (Athena check), #77 (Glue Spark job), #78 (OIDC deploy, docs, complete)
