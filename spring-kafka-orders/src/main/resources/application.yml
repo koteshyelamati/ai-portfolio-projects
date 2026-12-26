@@ -39,8 +39,16 @@ orders:
     max-retries: 3
     retry-interval: 1s
 
+server:
+  port: ${PORT:8080}
+  shutdown: graceful
+
 management:
   endpoints:
     web:
       exposure:
         include: health,info
+  endpoint:
+    health:
+      probes:
+        enabled: true
