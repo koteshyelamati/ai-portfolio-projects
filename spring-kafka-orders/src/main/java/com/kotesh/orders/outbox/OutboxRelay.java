@@ -54,7 +54,7 @@ public class OutboxRelay {
                 String error = describe(e);
                 event.recordFailure(error);
                 log.warn("Outbox event {} ({} for order {}) not sent, attempt {}: {}", event.getId(),
-                        event.getEventType(), event.getAggregateId(), event.getAttempts(), error);
+                        event.getEventType(), event.getAggregateId(), event.getAttempts(), event.getLastError());
                 if (e instanceof InterruptedException) {
                     Thread.currentThread().interrupt();
                 }
