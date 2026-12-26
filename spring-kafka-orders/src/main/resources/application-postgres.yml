@@ -1,0 +1,6 @@
+# PostgreSQL instead of the in-memory H2 database (docker-compose, AWS).
+spring:
+  datasource:
+    url: ${DATABASE_URL:jdbc:postgresql://localhost:5432/orders}
+    username: ${DATABASE_USERNAME:orders}
+    password: ${DATABASE_PASSWORD:orders}

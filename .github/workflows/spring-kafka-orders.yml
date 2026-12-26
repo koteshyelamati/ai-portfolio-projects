@@ -1,0 +1,56 @@
+name: spring-kafka-orders
+
+on:
+  push:
+    branches: [main]
+    paths: ["spring-kafka-orders/**", ".github/workflows/spring-kafka-orders.yml"]
+  pull_request:
+    paths: ["spring-kafka-orders/**", ".github/workflows/spring-kafka-orders.yml"]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: spring-kafka-orders
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          cache-dependency-path: spring-kafka-orders/pom.xml
+      # Testcontainers would otherwise fail the PostgreSQL test on an ECR Public data limit.
+      - name: Pull the PostgreSQL test image
+        run: scripts/pull-image.sh postgres:16-alpine
+      # Unit, MockMvc, embedded-Kafka and (Docker is available here) PostgreSQL tests.
+      - run: mvn -B -ntp verify
+        env:
+          TESTCONTAINERS_RYUK_DISABLED: "true"
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports
+          path: spring-kafka-orders/target/surefire-reports
+
+  compose:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: spring-kafka-orders
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pull the PostgreSQL image
+        run: scripts/pull-image.sh postgres:16-alpine
+      - name: Start PostgreSQL, Kafka and the service
+        run: docker compose up --build --wait --wait-timeout 300
+      - name: Smoke test (place → Kafka → payment → confirmed)
+        run: scripts/smoke-test.sh
+      - name: Show logs
+        if: failure()
+        run: docker compose logs
+      - name: Stop
+        if: always()
+        run: docker compose down -v
