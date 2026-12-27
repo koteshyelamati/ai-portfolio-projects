@@ -15,7 +15,8 @@ public record OrdersProperties(
         @DefaultValue("3") @Min(1) int topicPartitions,
         @DefaultValue Outbox outbox,
         @DefaultValue Payments payments,
-        @DefaultValue Housekeeping housekeeping) {
+        @DefaultValue Housekeeping housekeeping,
+        @DefaultValue Admin admin) {
 
     public String deadLetterTopic() {
         return topic + ".DLT";
@@ -56,5 +57,16 @@ public record OrdersProperties(
             @DefaultValue("1000") @Min(1) int batchSize,
             @DefaultValue("7d") Duration outboxRetention,
             @DefaultValue("30d") Duration processedEventsRetention) {
+    }
+
+    /**
+     * Operator endpoints under {@code /admin} (dead-letter listing and replay). They exist only
+     * when {@code token} is set; requests must send {@code Authorization: Bearer <token>}.
+     */
+    public record Admin(String token) {
+
+        public boolean enabled() {
+            return token != null && !token.isEmpty();
+        }
     }
 }

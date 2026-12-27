@@ -1,5 +1,7 @@
 package com.kotesh.orders.api;
 
+import com.kotesh.orders.dlt.DeadLetterAlreadyReplayedException;
+import com.kotesh.orders.dlt.DeadLetterNotFoundException;
 import com.kotesh.orders.domain.IdempotencyKeyReusedException;
 import com.kotesh.orders.domain.IllegalOrderTransitionException;
 import com.kotesh.orders.domain.OrderNotFoundException;
@@ -90,6 +92,20 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler(OrderNotFoundException.class)
     ProblemDetail notFound(OrderNotFoundException ex) {
         return problem(HttpStatus.NOT_FOUND, "not-found", ex.getMessage());
+    }
+
+    @ExceptionHandler(DeadLetterNotFoundException.class)
+    ProblemDetail deadLetterNotFound(DeadLetterNotFoundException ex) {
+        return problem(HttpStatus.NOT_FOUND, "not-found", ex.getMessage());
+    }
+
+    @ExceptionHandler(DeadLetterAlreadyReplayedException.class)
+    ProblemDetail alreadyReplayed(DeadLetterAlreadyReplayedException ex) {
+        ProblemDetail problem = problem(HttpStatus.CONFLICT, "already-replayed", ex.getMessage());
+        if (ex.getReplayedAt() != null) {
+            problem.setProperty("replayedAt", ex.getReplayedAt().toString());
+        }
+        return problem;
     }
 
     @ExceptionHandler(IllegalOrderTransitionException.class)
