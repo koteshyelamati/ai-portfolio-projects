@@ -36,6 +36,7 @@ import org.testcontainers.utility.DockerImageName;
  */
 @SpringBootTest(properties = {
     "orders.outbox.relay-enabled=false",
+    "orders.housekeeping.enabled=false",
     "orders.payments.consumer-enabled=false",
     "spring.kafka.admin.auto-create=false"
 })
