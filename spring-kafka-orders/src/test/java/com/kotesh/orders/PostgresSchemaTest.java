@@ -38,6 +38,7 @@ import org.testcontainers.utility.DockerImageName;
     "orders.outbox.relay-enabled=false",
     "orders.housekeeping.enabled=false",
     "orders.payments.consumer-enabled=false",
+    "orders.projection.enabled=false",
     "spring.kafka.admin.auto-create=false"
 })
 @ActiveProfiles("postgres")

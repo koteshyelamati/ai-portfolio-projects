@@ -28,6 +28,7 @@ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMock
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.kafka.test.context.EmbeddedKafka;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 
@@ -44,6 +45,9 @@ import org.springframework.test.web.servlet.MockMvc;
 })
 @EmbeddedKafka(partitions = 3, topics = {"orders.events", "orders.events.DLT"})
 @AutoConfigureMockMvc
+// Each class has its own broker; close the context (and its listeners) when the class is done,
+// so a cached context's consumers can't pick up another class's records.
+@DirtiesContext
 class DeadLetterReplayKafkaTest {
 
     static final String TOKEN = "replay-test-token-0123456789";

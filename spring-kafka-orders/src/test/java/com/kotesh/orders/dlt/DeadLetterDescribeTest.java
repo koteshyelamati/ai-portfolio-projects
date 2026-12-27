@@ -31,6 +31,7 @@ class DeadLetterDescribeTest {
         headers.add(KafkaHeaders.DLT_ORIGINAL_TOPIC, utf8("orders.events"));
         headers.add(KafkaHeaders.DLT_ORIGINAL_PARTITION, ByteBuffer.allocate(4).putInt(2).array());
         headers.add(KafkaHeaders.DLT_ORIGINAL_OFFSET, ByteBuffer.allocate(8).putLong(41L).array());
+        headers.add(KafkaHeaders.DLT_ORIGINAL_CONSUMER_GROUP, utf8("orders-payments"));
         headers.add(KafkaHeaders.DLT_EXCEPTION_FQCN, utf8("org.springframework.kafka.listener.ListenerExecutionFailedException"));
         headers.add(KafkaHeaders.DLT_EXCEPTION_CAUSE_FQCN, utf8("java.lang.IllegalStateException"));
         headers.add(KafkaHeaders.DLT_EXCEPTION_MESSAGE, utf8("provider down"));
@@ -45,6 +46,7 @@ class DeadLetterDescribeTest {
         assertThat(d.originalTopic()).isEqualTo("orders.events");
         assertThat(d.originalPartition()).isEqualTo(2);
         assertThat(d.originalOffset()).isEqualTo(41L);
+        assertThat(d.originalGroup()).isEqualTo("orders-payments");
         assertThat(d.exceptionClass()).as("the cause, not the listener wrapper").isEqualTo("java.lang.IllegalStateException");
         assertThat(d.exceptionMessage()).isEqualTo("provider down");
         assertThat(d.replayedAt()).isNull();

@@ -25,6 +25,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 @SpringBootTest(properties = {
     "orders.outbox.relay-enabled=false",
     "orders.payments.consumer-enabled=false",
+    "orders.projection.enabled=false",
     "orders.payments.decline-above=100.00",
     "spring.kafka.admin.auto-create=false"
 })

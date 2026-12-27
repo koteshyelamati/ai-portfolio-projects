@@ -38,6 +38,7 @@ import org.springframework.kafka.core.DefaultKafkaConsumerFactory;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.test.EmbeddedKafkaBroker;
 import org.springframework.kafka.test.context.EmbeddedKafka;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.kafka.test.utils.KafkaTestUtils;
 
 /**
@@ -54,6 +55,9 @@ import org.springframework.kafka.test.utils.KafkaTestUtils;
 @EmbeddedKafka(partitions = 3, topics = {"orders.events", "orders.events.DLT"})
 @AutoConfigureMockMvc
 @AutoConfigureObservability(tracing = false)
+// Each class has its own broker; close the context (and its listeners) when the class is done,
+// so a cached context's consumers can't pick up another class's records.
+@DirtiesContext
 class OrderFlowKafkaTest {
 
     private static final Duration WAIT = Duration.ofSeconds(30);
@@ -207,5 +211,22 @@ class OrderFlowKafkaTest {
                 .contains("orders_dlt_published_total{exception=\"InvalidEventException\"}")
                 .contains("orders_outbox_unsent ")
                 .contains("orders_outbox_oldest_unsent_age_seconds "));
+    }
+
+    @Test
+    void theProjectionShowsTheCustomersOrderAtItsLatestVersion() throws Exception {
+        Order order = service.place(new PlaceOrderCommand("cust-projection", "EUR",
+                List.of(new PlaceOrderCommand.Line("SKU-9", 2, new BigDecimal("3.00")))), null).order();
+        await().atMost(WAIT).until(() -> service.get(order.getId()).getStatus() == OrderStatus.CONFIRMED);
+
+        await().atMost(WAIT).untilAsserted(() -> {
+            String body = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                    .get("/customers/cust-projection/orders")).andReturn().getResponse().getContentAsString();
+            var tree = json.readTree(body);
+            assertThat(tree.at("/countsByStatus/CONFIRMED").asLong()).isEqualTo(1);
+            assertThat(tree.at("/orders/0/orderId").asText()).isEqualTo(order.getId().toString());
+            assertThat(tree.at("/orders/0/orderVersion").asLong()).isEqualTo(1);
+            assertThat(tree.at("/orders/0/total").decimalValue()).isEqualByComparingTo("6.00");
+        });
     }
 }
