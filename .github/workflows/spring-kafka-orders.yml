@@ -46,8 +46,10 @@ jobs:
         run: scripts/pull-image.sh postgres:16-alpine
       - name: Start PostgreSQL, Kafka and the service
         run: docker compose up --build --wait --wait-timeout 300
-      - name: Smoke test (place → Kafka → payment → confirmed)
+      - name: Smoke test (place → Kafka → payment → confirmed → projection, metrics, DLT listing)
         run: scripts/smoke-test.sh
+        env:
+          ADMIN_TOKEN: local-admin-token-change-me
       - name: Show logs
         if: failure()
         run: docker compose logs

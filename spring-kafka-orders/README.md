@@ -3,8 +3,11 @@
 An event-driven order service in **Spring Boot 3.5 / Java 21**. Orders are placed over REST;
 every change is written together with an event in a **transactional outbox**, relayed to
 **Kafka**, and picked up by an **idempotent payment consumer** that confirms or declines the
-order — which in turn publishes the next event. Records that can't be processed end up on a
-**dead-letter topic**.
+order — which in turn publishes the next event. A second consumer group keeps a **read-model
+projection** that drops stale snapshots. Records that can't be processed end up on a
+**dead-letter topic**, where an operator can inspect and **replay** them. Old bookkeeping rows are
+**cleaned up in batches**, and outbox lag, payment outcomes and DLT volume are exported to
+**Prometheus**.
 
 ```mermaid
 flowchart LR
@@ -14,7 +17,12 @@ flowchart LR
     relay -- "key = orderId" --> topic[[orders.events]]
     topic --> pay[Payment consumer]
     pay -- "processed_events + order change<br/>+ outbox row, one transaction" --> db
+    topic --> proj[Projection consumer]
+    proj -- "newer orderVersion only" --> view[(order_summaries)]
     pay -. "retries exhausted /<br/>invalid record" .-> dlt[[orders.events.DLT]]
+    proj -.-> dlt
+    ops([operator]) -- "POST /admin/dlt/replay" --> dlt
+    dlt -. "re-published once,<br/>same key + eventId" .-> topic
 ```
 
 ## Why the outbox
@@ -87,6 +95,71 @@ moves on. Records that can never succeed — unreadable JSON, missing ids, an un
 an `eventId` header that disagrees with the payload, an order that doesn't exist — skip the
 retries.
 
+### Order projection
+
+The consumer group `orders-projection` keeps `order_summaries`, one row per order, from the
+event snapshots, and serves `GET /customers/{customerId}/orders`. It locks the row and applies a
+snapshot only if its `orderVersion` is **newer** than the stored one; an older or equal version
+(a redelivery, a late record, a DLT replay that another group already handled) is dropped and
+counted as `STALE`. Events for one order share a partition, so in normal operation they arrive in
+order — the version check is for what at-least-once delivery adds. The view is eventually
+consistent: an order shows up once its event has been relayed and projected.
+
+### Dead-letter replay
+
+A record lands on `orders.events.DLT` once per consumer group that gave up on it (the listing
+shows which). After the cause is fixed:
+
+```bash
+# list (Authorization needed; the endpoints only exist when orders.admin.token is set)
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" 'localhost:8080/admin/dlt?partition=1&offset=0&limit=20'
+# re-publish one record to the topic it came from
+curl -s -X POST -H "Authorization: Bearer $ADMIN_TOKEN" -H 'Content-Type: application/json' \
+  localhost:8080/admin/dlt/replay -d '{"partition":1,"offset":4}'
+```
+
+- each listed record has its key, value (cut at 2 000 chars), `eventId`/`eventType`, original
+  topic/partition/offset/group, exception class (the cause, not Spring's wrapper) and message,
+  and `replayedAt` if it was replayed
+- the replay re-sends the record with the **same key, value, `eventId` and `eventType`** headers
+  plus `replayedFromDlt: <partition>/<offset>`, and waits for the broker's ack
+- each DLT record is replayed **at most once**: a `dlt_replays` row keyed by its position is
+  inserted before the send and committed after the ack, so a failed send stays replayable, a
+  second replay is `409` (with `replayedAt`), and two concurrent replays publish once
+- every consumer group reads the replayed record: payments skip it if the `eventId` was already
+  processed, the projection drops it if the snapshot is stale
+- the token must be at least 16 characters (startup fails otherwise) and is compared in constant
+  time; without a token `/admin/**` is a plain `404`
+
+## Operations
+
+### Housekeeping
+
+Every hour (`orders.housekeeping.*`) sent outbox rows older than 7 days and `processed_events`
+rows older than 30 days are deleted, `batch-size` (1 000) rows per transaction — select the ids,
+delete those ids — so a large backlog never holds long locks the relay needs. Unsent outbox rows
+are never deleted, however old. Keep `processed-events-retention` longer than any window in which
+a record can be redelivered or replayed, or a late duplicate would be handled again.
+
+### Metrics
+
+`/actuator/prometheus` exports the usual JVM, HTTP, Hikari and Kafka client meters plus:
+
+| Meter | Tags | |
+|---|---|---|
+| `orders_outbox_unsent` | | outbox rows not yet sent |
+| `orders_outbox_oldest_unsent_age_seconds` | | age of the oldest unsent row; alert on this, not on the count |
+| `orders_outbox_sent_total`, `orders_outbox_send_failures_total` | `type` | relay results |
+| `orders_payments_total` | `outcome` = `CONFIRMED`, `DECLINED`, `DUPLICATE`, `SKIPPED` | |
+| `orders_projection_snapshots_total` | `result` = `APPLIED`, `STALE` | |
+| `orders_dlt_published_total` | `exception` (simple class name) | counted after the DLT publish succeeded |
+| `orders_dlt_replayed_total` | | |
+| `orders_housekeeping_deleted_total` | `table` | |
+
+The two outbox gauges are sampled every `orders.metrics.outbox-sample-interval` (10 s), so a
+scrape never runs a query. Tag values come from enums and exception class names, so cardinality
+is bounded.
+
 ## API
 
 | Method | Path | Result |
@@ -95,7 +168,10 @@ retries.
 | `GET` | `/orders/{id}` | `200`; `404` |
 | `GET` | `/orders?status=&page=&size=` | newest first, `size` ≤ 100 |
 | `POST` | `/orders/{id}/cancel` | body `{"reason": "..."}` optional; `409` if already cancelled |
-| `GET` | `/actuator/health/{liveness,readiness}` | probes |
+| `GET` | `/customers/{customerId}/orders?limit=` | projection: summaries newest first (`limit` ≤ 100) + `countsByStatus` |
+| `GET` | `/admin/dlt?partition=&offset=&limit=` | dead-letter records from `offset`, `nextOffset` for paging (token) |
+| `POST` | `/admin/dlt/replay` | `{"partition": 1, "offset": 4}`; `404` unknown, `409` already replayed (token) |
+| `GET` | `/actuator/health/{liveness,readiness}`, `/actuator/prometheus` | probes, metrics |
 
 Errors are RFC 7807 problem details; validation errors list each field:
 
@@ -124,7 +200,10 @@ curl -s -X POST localhost:8080/orders -H 'Content-Type: application/json' \
 | Full stack | Docker | `docker compose up --build --wait` (PostgreSQL 16 + Kafka 3.9 KRaft + service) |
 
 Then `scripts/smoke-test.sh [base-url]` places an order, checks the idempotent retry, waits for
-the payment consumer to confirm it and cancels it.
+the payment consumer to confirm it and the projection to show it, checks the Prometheus meters
+and (with `ADMIN_TOKEN` set — Compose uses `local-admin-token-change-me`) that `/admin/dlt` needs
+the token, then cancels the order. For the Docker-free runner, start it with
+`ORDERS_ADMIN_TOKEN=local-admin-token-change-me` to try the admin endpoints.
 
 ### Configuration
 
@@ -136,6 +215,11 @@ the payment consumer to confirm it and cancels it.
 | `orders.outbox.batch-size` / `poll-interval` / `send-timeout` | `100` / `500ms` / `10s` | |
 | `orders.outbox.relay-enabled`, `orders.payments.consumer-enabled` | `true` | run relay and consumer in separate deployments if wanted |
 | `orders.payments.decline-above` / `max-retries` / `retry-interval` | `10000.00` / `3` / `1s` | |
+| `orders.projection.enabled` | `true` | |
+| `ORDERS_ADMIN_TOKEN` (`orders.admin.token`) | unset | enables `/admin/dlt`; ≥ 16 chars |
+| `orders.housekeeping.enabled` / `interval` / `batch-size` | `true` / `1h` / `1000` | |
+| `orders.housekeeping.outbox-retention` / `processed-events-retention` | `7d` / `30d` | |
+| `orders.metrics.outbox-sample-interval` | `10s` | |
 
 ## Tests
 
@@ -143,17 +227,26 @@ the payment consumer to confirm it and cancels it.
 |---|---|
 | `OrderTest`, `PlaceOrderCommandTest` | totals, validation, the transition table, request fingerprints |
 | `OrderRepositoryTest` | Flyway schema + JPA mapping on H2 |
-| `OrderControllerTest` | every endpoint, problem details, idempotent replay, 422 on reuse, 4 concurrent requests with one key → 1 order |
-| `OutboxRelayTest` | key/headers, mark-after-ack, stop at the first failure, error truncation |
-| `PaymentHandlerTest`, `PaymentConsumerParseTest` | confirm / decline / skip / duplicate, rollback on failure, strict parsing |
-| `OrderFlowKafkaTest` | embedded broker: place → relay → payment → `ORDER_CONFIRMED`; declined; redelivery handled once; poison record → DLT and the consumer keeps going |
-| `PostgresSchemaTest` | PostgreSQL 16 (Testcontainers): schema, round trip, relay lock waiting |
+| `OrderControllerTest` | every endpoint, problem details, idempotent replay, 422 on reuse, 4 concurrent requests with one key → 1 order, customer orders validation, `/admin` 404 without a token |
+| `OutboxRelayTest` | key/headers, mark-after-ack, stop at the first failure, error truncation, sent/failure counters |
+| `PaymentHandlerTest`, `OrderEventParserTest` | confirm / decline / skip / duplicate, rollback on failure, strict parsing |
+| `HousekeeperTest` | cut-off edges, never unsent rows, a backlog in several batches, separate processed-events retention |
+| `OrdersMetricsTest` | lag sampling (empty outbox, failed sample keeps the last values, no negative age), DLT exception tag |
+| `OrderProjectorTest` | first snapshot, newer replaces, late older / equal version dropped, listing and counts |
+| `AdminTokenFilterTest`, `DeadLetterDescribeTest` | token check and challenge, `kafka_dlt-*` header decoding |
+| `OrderFlowKafkaTest` | embedded broker: place → relay → payment → `ORDER_CONFIRMED`; declined; redelivery handled once; poison record → DLT and the consumer keeps going; projection reaches version 1; Prometheus scrape |
+| `DeadLetterReplayKafkaTest` | embedded broker: failing payment step → DLT → listing → replay after the fix → confirmed; second replay 409; 404 / 400 / 401 |
+| `PostgresSchemaTest` | PostgreSQL 16 (Testcontainers): schema, round trip, relay lock waiting, housekeeping deletes, projection lock |
 
-CI (`.github/workflows/spring-kafka-orders.yml`) runs `mvn verify` and the Compose smoke test.
+74 tests (the 4 PostgreSQL ones are skipped without Docker, so 70 run locally). CI
+(`.github/workflows/spring-kafka-orders.yml`) runs `mvn verify` with Docker and the Compose smoke
+test.
 
 ## Status
 
-Day 1 (2026-12-26): domain, API, outbox + relay, idempotent consumer with DLT, local runner,
-Compose stack, CI. Next: an AWS deploy (ECS Fargate + RDS + Amazon MSK Serverless with IAM
-auth), outbox housekeeping (delete sent rows after a retention period), and metrics for outbox
-lag and DLT volume.
+- Day 1 (2026-12-26): domain, API, outbox + relay, idempotent consumer with DLT, local runner,
+  Compose stack, CI.
+- Day 2 (2026-12-27): housekeeping, Prometheus metrics, DLT inspection and at-most-once replay,
+  order projection with stale-snapshot dropping.
+- Next: an AWS deploy — ECS Fargate + RDS PostgreSQL + Amazon MSK Serverless with IAM auth, OIDC
+  deploy workflow, DEPLOY.md.

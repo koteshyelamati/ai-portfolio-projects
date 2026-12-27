@@ -38,6 +38,15 @@ orders:
     decline-above: 10000.00
     max-retries: 3
     retry-interval: 1s
+  metrics:
+    outbox-sample-interval: 10s
+  projection:
+    enabled: true
+  housekeeping:
+    interval: 1h
+    batch-size: 1000
+    outbox-retention: 7d
+    processed-events-retention: 30d
 
 server:
   port: ${PORT:8080}
@@ -47,7 +56,7 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health,info,prometheus
   endpoint:
     health:
       probes:

@@ -46,6 +46,8 @@ services:
       DATABASE_USERNAME: orders
       DATABASE_PASSWORD: orders
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      # Enables /admin/dlt; local default only, set a real secret anywhere else.
+      ORDERS_ADMIN_TOKEN: ${ORDERS_ADMIN_TOKEN:-local-admin-token-change-me}
     ports:
       - "8080:8080"
     depends_on:

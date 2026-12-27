@@ -33,6 +33,7 @@ import org.springframework.test.web.servlet.MvcResult;
 @SpringBootTest(properties = {
     "orders.outbox.relay-enabled=false",
     "orders.payments.consumer-enabled=false",
+    "orders.projection.enabled=false",
     "spring.kafka.admin.auto-create=false"
 })
 @AutoConfigureMockMvc
@@ -215,5 +216,22 @@ class OrderControllerTest {
                 .andExpect(jsonPath("$.totalPages").value(2));
         mvc.perform(get("/orders").param("size", "500")).andExpect(status().isBadRequest());
         mvc.perform(get("/orders").param("status", "SHIPPED")).andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void adminEndpointsDoNotExistWithoutAToken() throws Exception {
+        mvc.perform(get("/admin/dlt")).andExpect(status().isNotFound());
+        mvc.perform(post("/admin/dlt/replay").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"partition\":0,\"offset\":0}")).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void customerOrdersComeFromTheProjectionAndValidateTheLimit() throws Exception {
+        mvc.perform(get("/customers/nobody/orders"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.customerId").value("nobody"))
+                .andExpect(jsonPath("$.orders", hasSize(0)));
+        mvc.perform(get("/customers/nobody/orders").param("limit", "0")).andExpect(status().isBadRequest());
+        mvc.perform(get("/customers/" + "c".repeat(65) + "/orders")).andExpect(status().isBadRequest());
     }
 }

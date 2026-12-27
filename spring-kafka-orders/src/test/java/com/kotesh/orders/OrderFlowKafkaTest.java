@@ -30,11 +30,15 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.kafka.core.DefaultKafkaConsumerFactory;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.test.EmbeddedKafkaBroker;
 import org.springframework.kafka.test.context.EmbeddedKafka;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.kafka.test.utils.KafkaTestUtils;
 
 /**
@@ -49,6 +53,11 @@ import org.springframework.kafka.test.utils.KafkaTestUtils;
     "orders.payments.retry-interval=50ms"
 })
 @EmbeddedKafka(partitions = 3, topics = {"orders.events", "orders.events.DLT"})
+@AutoConfigureMockMvc
+@AutoConfigureObservability(tracing = false)
+// Each class has its own broker; close the context (and its listeners) when the class is done,
+// so a cached context's consumers can't pick up another class's records.
+@DirtiesContext
 class OrderFlowKafkaTest {
 
     private static final Duration WAIT = Duration.ofSeconds(30);
@@ -70,6 +79,9 @@ class OrderFlowKafkaTest {
 
     @Autowired
     ObjectMapper json;
+
+    @Autowired
+    MockMvc mvc;
 
     private Consumer<String, String> reader;
     private final List<ConsumerRecord<String, String>> seen = new ArrayList<>();
@@ -179,5 +191,42 @@ class OrderFlowKafkaTest {
 
         Order next = place("12.00");
         await().atMost(WAIT).until(() -> service.get(next.getId()).getStatus() == OrderStatus.CONFIRMED);
+    }
+
+    private String scrape() throws Exception {
+        return mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/actuator/prometheus"))
+                .andReturn().getResponse().getContentAsString();
+    }
+
+    @Test
+    void prometheusShowsRelayPaymentAndDeadLetterMeters() throws Exception {
+        Order order = place("7.00");
+        await().atMost(WAIT).until(() -> service.get(order.getId()).getStatus() == OrderStatus.CONFIRMED);
+        template.send("orders.events", "poison-metrics", "[]");
+        await().atMost(WAIT).until(() -> !records("orders.events.DLT", "poison-metrics").isEmpty());
+
+        await().atMost(WAIT).untilAsserted(() -> assertThat(scrape())
+                .contains("orders_outbox_sent_total{type=\"ORDER_PLACED\"}")
+                .contains("orders_payments_total{outcome=\"CONFIRMED\"}")
+                .contains("orders_dlt_published_total{exception=\"InvalidEventException\"}")
+                .contains("orders_outbox_unsent ")
+                .contains("orders_outbox_oldest_unsent_age_seconds "));
+    }
+
+    @Test
+    void theProjectionShowsTheCustomersOrderAtItsLatestVersion() throws Exception {
+        Order order = service.place(new PlaceOrderCommand("cust-projection", "EUR",
+                List.of(new PlaceOrderCommand.Line("SKU-9", 2, new BigDecimal("3.00")))), null).order();
+        await().atMost(WAIT).until(() -> service.get(order.getId()).getStatus() == OrderStatus.CONFIRMED);
+
+        await().atMost(WAIT).untilAsserted(() -> {
+            String body = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                    .get("/customers/cust-projection/orders")).andReturn().getResponse().getContentAsString();
+            var tree = json.readTree(body);
+            assertThat(tree.at("/countsByStatus/CONFIRMED").asLong()).isEqualTo(1);
+            assertThat(tree.at("/orders/0/orderId").asText()).isEqualTo(order.getId().toString());
+            assertThat(tree.at("/orders/0/orderVersion").asLong()).isEqualTo(1);
+            assertThat(tree.at("/orders/0/total").decimalValue()).isEqualByComparingTo("6.00");
+        });
     }
 }
