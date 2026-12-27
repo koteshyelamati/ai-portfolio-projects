@@ -14,12 +14,13 @@ import java.util.UUID;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.junit.jupiter.api.Test;
 
-class PaymentConsumerParseTest {
+class OrderEventParserTest {
 
     private final ObjectMapper json = JsonMapper.builder().findAndAddModules()
             .disable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).build();
     private final PaymentHandler handler = mock(PaymentHandler.class);
-    private final PaymentConsumer consumer = new PaymentConsumer(json, handler,
+    private final OrderEventParser parser = new OrderEventParser(json);
+    private final PaymentConsumer consumer = new PaymentConsumer(parser, handler,
             new com.kotesh.orders.metrics.OrdersMetrics(new io.micrometer.core.instrument.simple.SimpleMeterRegistry()));
 
     private static ConsumerRecord<String, String> record(String value) {
@@ -36,19 +37,19 @@ class PaymentConsumerParseTest {
     @Test
     void readsAnEventAndToleratesUnknownFields() {
         UUID id = UUID.randomUUID();
-        var parsed = consumer.parse(record(event(id, "ORDER_PLACED")));
+        var parsed = parser.parse(record(event(id, "ORDER_PLACED")));
         assertThat(parsed.eventId()).isEqualTo(id);
         assertThat(parsed.type()).isEqualTo(EventType.ORDER_PLACED);
     }
 
     @Test
     void rejectsRecordsThatCanNeverBeProcessed() {
-        assertThatThrownBy(() -> consumer.parse(record(null))).isInstanceOf(InvalidEventException.class);
-        assertThatThrownBy(() -> consumer.parse(record("not json"))).isInstanceOf(InvalidEventException.class)
+        assertThatThrownBy(() -> parser.parse(record(null))).isInstanceOf(InvalidEventException.class);
+        assertThatThrownBy(() -> parser.parse(record("not json"))).isInstanceOf(InvalidEventException.class)
                 .hasMessageContaining("offset 7");
-        assertThatThrownBy(() -> consumer.parse(record("{\"type\":\"ORDER_PLACED\"}")))
+        assertThatThrownBy(() -> parser.parse(record("{\"type\":\"ORDER_PLACED\"}")))
                 .isInstanceOf(InvalidEventException.class).hasMessageContaining("lacks");
-        assertThatThrownBy(() -> consumer.parse(record(event(UUID.randomUUID(), "ORDER_SHIPPED"))))
+        assertThatThrownBy(() -> parser.parse(record(event(UUID.randomUUID(), "ORDER_SHIPPED"))))
                 .isInstanceOf(InvalidEventException.class);
     }
 
@@ -56,7 +57,7 @@ class PaymentConsumerParseTest {
     void rejectsAHeaderThatDisagreesWithThePayload() {
         var r = record(event(UUID.randomUUID(), "ORDER_PLACED"));
         r.headers().add(OutboxRelay.HEADER_EVENT_ID, UUID.randomUUID().toString().getBytes(StandardCharsets.UTF_8));
-        assertThatThrownBy(() -> consumer.parse(r)).hasMessageContaining("header");
+        assertThatThrownBy(() -> parser.parse(r)).hasMessageContaining("header");
     }
 
     @Test
