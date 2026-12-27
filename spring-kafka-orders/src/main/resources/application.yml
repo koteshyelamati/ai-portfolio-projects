@@ -38,6 +38,11 @@ orders:
     decline-above: 10000.00
     max-retries: 3
     retry-interval: 1s
+  housekeeping:
+    interval: 1h
+    batch-size: 1000
+    outbox-retention: 7d
+    processed-events-retention: 30d
 
 server:
   port: ${PORT:8080}
