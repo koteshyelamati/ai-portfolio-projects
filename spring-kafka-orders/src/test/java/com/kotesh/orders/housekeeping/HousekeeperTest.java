@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.kotesh.orders.config.OrdersProperties;
 import com.kotesh.orders.consumer.ProcessedEventRepository;
+import com.kotesh.orders.metrics.OrdersMetrics;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import com.kotesh.orders.outbox.OutboxRepository;
 import java.sql.Timestamp;
 import java.time.Clock;
@@ -38,12 +40,14 @@ class HousekeeperTest {
     @Autowired
     PlatformTransactionManager txManager;
 
+    private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
+
     private Housekeeper housekeeper(int batchSize) {
         var settings = new OrdersProperties.Housekeeping(true, Duration.ofHours(1), batchSize,
                 Duration.ofDays(7), Duration.ofDays(30));
         var properties = new OrdersProperties("orders.events", 3, null, null, settings);
         return new Housekeeper(outbox, processed, properties, new TransactionTemplate(txManager),
-                Clock.fixed(NOW, ZoneOffset.UTC));
+                new OrdersMetrics(registry), Clock.fixed(NOW, ZoneOffset.UTC));
     }
 
     @BeforeEach
@@ -95,6 +99,7 @@ class HousekeeperTest {
 
         assertThat(result.outboxDeleted()).isEqualTo(7);
         assertThat(outboxIds()).containsExactly(unsent);
+        assertThat(registry.get("orders.housekeeping.deleted").tag("table", "outbox").counter().count()).isEqualTo(7);
     }
 
     @Test

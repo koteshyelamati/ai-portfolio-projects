@@ -19,7 +19,8 @@ class PaymentConsumerParseTest {
     private final ObjectMapper json = JsonMapper.builder().findAndAddModules()
             .disable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).build();
     private final PaymentHandler handler = mock(PaymentHandler.class);
-    private final PaymentConsumer consumer = new PaymentConsumer(json, handler);
+    private final PaymentConsumer consumer = new PaymentConsumer(json, handler,
+            new com.kotesh.orders.metrics.OrdersMetrics(new io.micrometer.core.instrument.simple.SimpleMeterRegistry()));
 
     private static ConsumerRecord<String, String> record(String value) {
         return new ConsumerRecord<>("orders.events", 0, 7L, "key", value);

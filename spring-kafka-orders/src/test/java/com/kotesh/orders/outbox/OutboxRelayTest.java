@@ -8,6 +8,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.kotesh.orders.config.OrdersProperties;
+import com.kotesh.orders.metrics.OrdersMetrics;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -35,7 +37,14 @@ class OutboxRelayTest {
     private final OrdersProperties properties = new OrdersProperties("orders.events", 3,
             new OrdersProperties.Outbox(true, 10, Duration.ofSeconds(1), Duration.ofMillis(500)),
             new OrdersProperties.Payments(true, new BigDecimal("100"), 3, Duration.ofSeconds(1)), null);
-    private final OutboxRelay relay = new OutboxRelay(repository, kafka, properties, Clock.fixed(NOW, ZoneOffset.UTC));
+    private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    private final OutboxRelay relay = new OutboxRelay(repository, kafka, properties, new OrdersMetrics(registry),
+            Clock.fixed(NOW, ZoneOffset.UTC));
+
+    private double count(String name, String type) {
+        var counter = registry.find(name).tag("type", type).counter();
+        return counter == null ? 0 : counter.count();
+    }
 
     private static OutboxEvent event(UUID order, EventType type) {
         return new OutboxEvent(UUID.randomUUID(), order, type, "{\"type\":\"" + type + "\"}", NOW.minusSeconds(5));
@@ -71,6 +80,9 @@ class OutboxRelayTest {
         assertThat(placed.getSentAt()).isEqualTo(NOW);
         assertThat(placed.getAttempts()).isEqualTo(1);
         assertThat(confirmed.getSentAt()).isEqualTo(NOW);
+        assertThat(count("orders.outbox.sent", "ORDER_PLACED")).isEqualTo(1);
+        assertThat(count("orders.outbox.sent", "ORDER_CONFIRMED")).isEqualTo(1);
+        assertThat(count("orders.outbox.send.failures", "ORDER_PLACED")).isZero();
     }
 
     @Test
@@ -92,6 +104,8 @@ class OutboxRelayTest {
         assertThat(b.getLastError()).isEqualTo("TimeoutException: Topic orders.events not present in metadata");
         assertThat(c.getAttempts()).isZero();
         assertThat(c.getLastError()).isNull();
+        assertThat(count("orders.outbox.sent", "ORDER_PLACED")).isEqualTo(1);
+        assertThat(count("orders.outbox.send.failures", "ORDER_PLACED")).isEqualTo(1);
     }
 
     @Test
