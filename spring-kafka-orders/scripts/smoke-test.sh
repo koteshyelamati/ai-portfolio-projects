@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # End-to-end check against a running service (docker compose, spring-boot:test-run or AWS):
 # place an order, wait for the payment consumer to confirm it via Kafka, check that a
-# retried request with the same Idempotency-Key returns the same order, then cancel it.
+# retried request with the same Idempotency-Key returns the same order, check the projection,
+# the Prometheus meters and (if ADMIN_TOKEN is set) the dead-letter listing, then cancel it.
 #
 #   scripts/smoke-test.sh [base-url]      (default http://localhost:8080)
+#   ADMIN_TOKEN=...                       (Compose default: local-admin-token-change-me)
 set -euo pipefail
 
 BASE="${1:-http://localhost:8080}"
 TIMEOUT="${SMOKE_TIMEOUT:-60}"
 KEY="smoke-$(date +%s)-$RANDOM"
-BODY='{"customerId":"smoke","currency":"EUR","lines":[{"sku":"SMOKE-1","quantity":2,"unitPrice":4.50}]}'
+CUSTOMER="smoke-$RANDOM$RANDOM"
+BODY='{"customerId":"'"$CUSTOMER"'","currency":"EUR","lines":[{"sku":"SMOKE-1","quantity":2,"unitPrice":4.50}]}'
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 field() { python3 -c 'import json,sys; print(json.load(sys.stdin)[sys.argv[1]])' "$1"; }
@@ -43,6 +46,37 @@ for _ in $(seq "$TIMEOUT"); do
 done
 [ "$state" = CONFIRMED ] || fail "order still $state after ${TIMEOUT}s (outbox relay or payment consumer not working)"
 echo "Order confirmed by the payment consumer"
+
+# The projection is a separate consumer group, so it may lag the order by a moment.
+projected() {
+  curl -fsS "$BASE/customers/$CUSTOMER/orders" | python3 -c '
+import json, sys
+body = json.load(sys.stdin)
+order = next((o for o in body["orders"] if o["orderId"] == sys.argv[1]), None)
+print(order["status"] if order else "MISSING")' "$id"
+}
+for _ in $(seq "$TIMEOUT"); do
+  view=$(projected)
+  [ "$view" = CONFIRMED ] && break
+  sleep 1
+done
+[ "$view" = CONFIRMED ] || fail "projection shows $view for order $id"
+echo "Projection shows the order as CONFIRMED"
+
+metrics=$(curl -fsS "$BASE/actuator/prometheus")
+for meter in 'orders_outbox_sent_total{type="ORDER_PLACED"}' 'orders_payments_total{outcome="CONFIRMED"}' \
+             'orders_projection_snapshots_total{result="APPLIED"}' 'orders_outbox_unsent ' 'orders_outbox_oldest_unsent_age_seconds '; do
+  grep -qF "$meter" <<<"$metrics" || fail "/actuator/prometheus has no $meter"
+done
+echo "Prometheus meters present"
+
+if [ -n "${ADMIN_TOKEN:-}" ]; then
+  status=$(curl -sS -o /dev/null -w '%{http_code}' "$BASE/admin/dlt")
+  [ "$status" = 401 ] || fail "/admin/dlt without a token returned $status"
+  curl -fsS -H "Authorization: Bearer $ADMIN_TOKEN" "$BASE/admin/dlt?partition=0" | field topic >/dev/null \
+    || fail "/admin/dlt with the token failed"
+  echo "Dead-letter listing needs the token and works with it"
+fi
 
 state=$(curl -fsS -X POST "$BASE/orders/$id/cancel" -H 'Content-Type: application/json' \
   -d '{"reason":"smoke test"}' | field status)
