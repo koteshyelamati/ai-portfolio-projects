@@ -3,12 +3,20 @@ package com.kotesh.orders;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.kotesh.orders.domain.Order;
+import com.kotesh.orders.housekeeping.Housekeeper;
+import com.kotesh.orders.outbox.EventType;
+import com.kotesh.orders.outbox.OrderEvent;
+import com.kotesh.orders.projection.OrderProjector;
+import com.kotesh.orders.projection.OrderSummaryRepository;
 import com.kotesh.orders.domain.OrderService;
 import com.kotesh.orders.domain.OrderStatus;
 import com.kotesh.orders.domain.PlaceOrderCommand;
 import com.kotesh.orders.outbox.OutboxEvent;
 import com.kotesh.orders.outbox.OutboxRepository;
 import java.math.BigDecimal;
+import java.sql.Timestamp;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -75,6 +83,15 @@ class PostgresSchemaTest {
     @Autowired
     PlatformTransactionManager txManager;
 
+    @Autowired
+    Housekeeper housekeeper;
+
+    @Autowired
+    OrderProjector projector;
+
+    @Autowired
+    OrderSummaryRepository summaries;
+
     @Test
     void migratesAndRoundTripsAnOrderWithItsEvents() {
         assertThat(flyway.info().pending()).isEmpty();
@@ -119,6 +136,46 @@ class PostgresSchemaTest {
         assertThat(first.get(10, TimeUnit.SECONDS)).isEqualTo(2);
         assertThat(second).as("rows sent by the first relay are not returned again").isEmpty();
         assertThat(waitedMs).as("blocked on the first relay's locks").isGreaterThanOrEqualTo(400);
+    }
+
+    /** The composite-key delete and the batch queries, on PostgreSQL's planner and types. */
+    @Test
+    void housekeepingDeletesOldRowsAndKeepsUnsentOnes() {
+        Instant old = Instant.now().minus(Duration.ofDays(40));
+        jdbc.update("delete from outbox");
+        jdbc.update("delete from processed_events");
+        for (int i = 0; i < 3; i++) {
+            jdbc.update("insert into outbox (event_id, aggregate_id, event_type, payload, created_at, sent_at, attempts)"
+                    + " values (?, ?, 'ORDER_PLACED', '{}', ?, ?, 1)", UUID.randomUUID(), UUID.randomUUID(),
+                    Timestamp.from(old), Timestamp.from(old));
+            jdbc.update("insert into processed_events (consumer, event_id, processed_at) values ('payments', ?, ?)",
+                    UUID.randomUUID(), Timestamp.from(old));
+        }
+        jdbc.update("insert into outbox (event_id, aggregate_id, event_type, payload, created_at) values (?, ?, 'ORDER_PLACED', '{}', ?)",
+                UUID.randomUUID(), UUID.randomUUID(), Timestamp.from(old));
+        jdbc.update("insert into processed_events (consumer, event_id, processed_at) values ('payments', ?, now())",
+                UUID.randomUUID());
+
+        Housekeeper.Result result = housekeeper.run();
+
+        assertThat(result).isEqualTo(new Housekeeper.Result(3, 3));
+        assertThat(jdbc.queryForObject("select count(*) from outbox where sent_at is null", Long.class)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("select count(*) from outbox", Long.class)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("select count(*) from processed_events", Long.class)).isEqualTo(1);
+    }
+
+    @Test
+    void theProjectionLocksTheRowAndDropsAnOlderSnapshot() {
+        UUID id = UUID.randomUUID();
+        Instant at = Instant.parse("2026-12-27T10:00:00Z");
+        var lines = List.of(new OrderEvent.Line("SKU-1", 1, new BigDecimal("2.50")));
+        projector.apply(new OrderEvent(UUID.randomUUID(), EventType.ORDER_CONFIRMED, id, 1, "cust-pg", "CONFIRMED",
+                "EUR", new BigDecimal("2.50"), lines, null, at));
+        assertThat(projector.apply(new OrderEvent(UUID.randomUUID(), EventType.ORDER_PLACED, id, 0, "cust-pg", "PLACED",
+                "EUR", new BigDecimal("2.50"), lines, null, at.minusSeconds(1)))).isEqualTo(OrderProjector.Result.STALE);
+
+        assertThat(summaries.findById(id).orElseThrow().getStatus()).isEqualTo("CONFIRMED");
+        assertThat(summaries.countByStatus("cust-pg")).hasSize(1);
     }
 
     private static void sleep(long ms) {
