@@ -2,11 +2,11 @@
 
 ## Active project
 
-**spring-kafka-orders** — 🚧 in progress (started 2026-12-26). Event-driven order service
-(Spring Boot 3.5 / Java 21): REST API with Idempotency-Key, transactional outbox → Kafka relay,
-idempotent payment consumer with retries + DLT. Day 1 is merged (PR #87); CI runs `mvn verify`
-(46 tests, incl. PostgreSQL via Testcontainers) and a Docker Compose smoke test against real
-Kafka + PostgreSQL.
+**spring-kafka-orders** — 🚧 in progress (started 2026-12-26, day 2 of 3 done). Event-driven
+order service (Spring Boot 3.5 / Java 21): REST API with Idempotency-Key, transactional outbox →
+Kafka relay, idempotent payment consumer with retries + DLT, order projection, DLT replay,
+housekeeping, Prometheus metrics. Day 2 is merged (PR #94). CI runs `mvn verify` (74 tests, incl.
+4 on PostgreSQL via Testcontainers) and a Compose smoke test against real Kafka + PostgreSQL.
 
 **s3-glue-pipeline** — ✅ complete (2026-12-25). Deploy workflow is in place but skipped
 until `PIPELINE_DEPLOY_ROLE_ARN` is set (see `s3-glue-pipeline/deploy/DEPLOY.md`).
@@ -18,18 +18,38 @@ until `PIPELINE_DEPLOY_ROLE_ARN` is set (see `s3-glue-pipeline/deploy/DEPLOY.md`
 
 ## Next steps
 
-1. spring-kafka-orders day 2 — operations: outbox housekeeping (delete sent rows after a
-   retention period, in batches), Micrometer metrics (outbox lag / oldest unsent age, relay
-   failures, DLT count, payment outcomes) exposed at `/actuator/prometheus`, a DLT replay
-   endpoint or CLI (re-publish a dead-lettered record after a fix, guarded by eventId
-   de-dupe), and an order projection consumer that uses `orderVersion` to drop stale snapshots.
-2. spring-kafka-orders day 3 — AWS: CloudFormation for ECS Fargate + RDS PostgreSQL + Amazon
-   MSK Serverless (IAM auth via `aws-msk-iam-auth`), OIDC deploy workflow skipped until a role
-   is configured (same pattern as the other projects), DEPLOY.md; then mark complete.
-3. After that, the alternative Python/AI project: a LangChain tool-calling agent over the
+1. spring-kafka-orders day 3 — AWS: CloudFormation for ECS Fargate + RDS PostgreSQL + Amazon
+   MSK Serverless (IAM auth via `aws-msk-iam-auth`, SASL_SSL profile), admin token from Secrets
+   Manager, the outbox-lag gauge as a CloudWatch alarm (or a Prometheus rule in the docs), OIDC
+   deploy workflow skipped until a role is configured (same pattern as the other projects),
+   DEPLOY.md; then mark complete.
+2. After that, the alternative Python/AI project: a LangChain tool-calling agent over the
    springboot-angular-tasks REST API, with offline evals.
 
 ## Run history
+
+### 2026-12-27 — spring-kafka-orders day 2: housekeeping, metrics, DLT replay, projection
+- Issues: #89 (housekeeping), #90 (Prometheus metrics), #91 (DLT inspection + replay), #92 (order projection), #93 (smoke test, docs)
+- PR #94: `Housekeeper` deletes sent outbox rows after 7 days and `processed_events` after 30, in
+  1 000-row select-then-delete transactions; unsent rows are never deleted (V2: index on
+  `processed_at`). Micrometer + `/actuator/prometheus`: outbox unsent count and oldest-unsent age
+  (sampled every 10 s, not per scrape), relay sent/failures by type, payment outcomes, projection
+  results, DLT published (tagged with the listener's exception, not Spring's wrapper) and
+  replayed, housekeeping deletes. `GET /admin/dlt` + `POST /admin/dlt/replay` behind a bearer
+  token (≥ 16 chars, constant-time compare; no token → 404). Each DLT record is replayed at most
+  once (V3 `dlt_replays`, row committed after the ack, 409 on a second replay). The replay keeps
+  the key, value and eventId and adds a `replayedFromDlt` header. `orders-projection` consumer
+  group → `order_summaries` (V4): it locks the row and applies a snapshot only when its
+  `orderVersion` is newer. `GET /customers/{id}/orders` serves the summaries with counts per
+  status. Event parsing moved into a shared `OrderEventParser`. The smoke test checks the
+  projection, the meters and the token check; it passed locally on the Docker-free runner and in
+  CI. 74 tests (was 46).
+  Caught while building: the cached context of the first Kafka test class kept its outbox relay
+  polling the shared in-memory H2 database and sent the next class's rows to its own broker
+  (3 flow tests timed out). Both Kafka test classes are now `@DirtiesContext`. A poison record is
+  dead-lettered once per consumer group, so the DLT listing now shows the original group.
+- OPEN_SOURCE_IDEAS.md: added micrometer #7516 (KafkaMetrics drops meters when a MeterFilter adds
+  a tag), found through goodfirstissue.org's index; GitHub issue pages can't be fetched from here
 
 ### 2026-12-26 — spring-kafka-orders started: API, outbox, Kafka relay, idempotent consumer, DLT
 - Issues: #82 (scaffold, domain, schema), #83 (REST API + idempotency), #84 (outbox + relay), #85 (idempotent consumer + DLT), #86 (CI, Compose, README)
