@@ -36,7 +36,7 @@ class OutboxRelayTest {
     private final KafkaOperations<String, String> kafka = mock(KafkaOperations.class);
     private final OrdersProperties properties = new OrdersProperties("orders.events", 3,
             new OrdersProperties.Outbox(true, 10, Duration.ofSeconds(1), Duration.ofMillis(500)),
-            new OrdersProperties.Payments(true, new BigDecimal("100"), 3, Duration.ofSeconds(1)), null);
+            new OrdersProperties.Payments(true, new BigDecimal("100"), 3, Duration.ofSeconds(1)), null, null);
     private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
     private final OutboxRelay relay = new OutboxRelay(repository, kafka, properties, new OrdersMetrics(registry),
             Clock.fixed(NOW, ZoneOffset.UTC));

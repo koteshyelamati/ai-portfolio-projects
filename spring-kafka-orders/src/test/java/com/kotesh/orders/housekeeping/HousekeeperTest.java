@@ -45,7 +45,7 @@ class HousekeeperTest {
     private Housekeeper housekeeper(int batchSize) {
         var settings = new OrdersProperties.Housekeeping(true, Duration.ofHours(1), batchSize,
                 Duration.ofDays(7), Duration.ofDays(30));
-        var properties = new OrdersProperties("orders.events", 3, null, null, settings);
+        var properties = new OrdersProperties("orders.events", 3, null, null, settings, null);
         return new Housekeeper(outbox, processed, properties, new TransactionTemplate(txManager),
                 new OrdersMetrics(registry), Clock.fixed(NOW, ZoneOffset.UTC));
     }

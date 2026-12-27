@@ -216,4 +216,11 @@ class OrderControllerTest {
         mvc.perform(get("/orders").param("size", "500")).andExpect(status().isBadRequest());
         mvc.perform(get("/orders").param("status", "SHIPPED")).andExpect(status().isBadRequest());
     }
+
+    @Test
+    void adminEndpointsDoNotExistWithoutAToken() throws Exception {
+        mvc.perform(get("/admin/dlt")).andExpect(status().isNotFound());
+        mvc.perform(post("/admin/dlt/replay").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"partition\":0,\"offset\":0}")).andExpect(status().isNotFound());
+    }
 }
