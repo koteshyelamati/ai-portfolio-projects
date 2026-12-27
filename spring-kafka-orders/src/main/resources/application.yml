@@ -38,6 +38,8 @@ orders:
     decline-above: 10000.00
     max-retries: 3
     retry-interval: 1s
+  metrics:
+    outbox-sample-interval: 10s
   housekeeping:
     interval: 1h
     batch-size: 1000
@@ -52,7 +54,7 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health,info,prometheus
   endpoint:
     health:
       probes:

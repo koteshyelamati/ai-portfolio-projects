@@ -2,6 +2,7 @@ package com.kotesh.orders.housekeeping;
 
 import com.kotesh.orders.config.OrdersProperties;
 import com.kotesh.orders.consumer.ProcessedEventRepository;
+import com.kotesh.orders.metrics.OrdersMetrics;
 import com.kotesh.orders.outbox.OutboxRepository;
 import java.time.Clock;
 import java.time.Instant;
@@ -36,14 +37,16 @@ public class Housekeeper {
     private final ProcessedEventRepository processed;
     private final OrdersProperties.Housekeeping settings;
     private final TransactionTemplate tx;
+    private final OrdersMetrics metrics;
     private final Clock clock;
 
     public Housekeeper(OutboxRepository outbox, ProcessedEventRepository processed, OrdersProperties properties,
-                       TransactionTemplate tx, Clock clock) {
+                       TransactionTemplate tx, OrdersMetrics metrics, Clock clock) {
         this.outbox = outbox;
         this.processed = processed;
         this.settings = properties.housekeeping();
         this.tx = tx;
+        this.metrics = metrics;
         this.clock = clock;
     }
 
@@ -54,6 +57,8 @@ public class Housekeeper {
         int processedDeleted = deleteInBatches(
                 page -> processed.findProcessedBefore(now.minus(settings.processedEventsRetention()), page),
                 processed::deleteByIds);
+        metrics.housekeepingDeleted("outbox", outboxDeleted);
+        metrics.housekeepingDeleted("processed_events", processedDeleted);
         if (outboxDeleted > 0 || processedDeleted > 0) {
             log.info("Housekeeping deleted {} outbox rows and {} processed-event rows", outboxDeleted, processedDeleted);
         }

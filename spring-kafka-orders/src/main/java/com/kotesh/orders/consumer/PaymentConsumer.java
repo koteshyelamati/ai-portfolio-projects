@@ -2,6 +2,7 @@ package com.kotesh.orders.consumer;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.kotesh.orders.metrics.OrdersMetrics;
 import com.kotesh.orders.outbox.EventType;
 import com.kotesh.orders.outbox.OrderEvent;
 import com.kotesh.orders.outbox.OutboxRelay;
@@ -22,10 +23,12 @@ public class PaymentConsumer {
 
     private final ObjectMapper json;
     private final PaymentHandler handler;
+    private final OrdersMetrics metrics;
 
-    public PaymentConsumer(ObjectMapper json, PaymentHandler handler) {
+    public PaymentConsumer(ObjectMapper json, PaymentHandler handler, OrdersMetrics metrics) {
         this.json = json;
         this.handler = handler;
+        this.metrics = metrics;
     }
 
     @KafkaListener(id = "payments", topics = "${orders.topic}", groupId = "orders-payments")
@@ -35,6 +38,7 @@ public class PaymentConsumer {
             return;
         }
         PaymentHandler.Outcome outcome = handler.handle(event);
+        metrics.paymentOutcome(outcome.name());
         log.info("Payment for order {} (event {}): {}", event.orderId(), event.eventId(), outcome);
     }
 

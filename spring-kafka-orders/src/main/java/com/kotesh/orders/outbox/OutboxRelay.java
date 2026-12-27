@@ -1,6 +1,7 @@
 package com.kotesh.orders.outbox;
 
 import com.kotesh.orders.config.OrdersProperties;
+import com.kotesh.orders.metrics.OrdersMetrics;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.util.List;
@@ -32,13 +33,15 @@ public class OutboxRelay {
     private final OutboxRepository outbox;
     private final KafkaOperations<String, String> kafka;
     private final OrdersProperties properties;
+    private final OrdersMetrics metrics;
     private final Clock clock;
 
     public OutboxRelay(OutboxRepository outbox, KafkaOperations<String, String> kafka,
-                       OrdersProperties properties, Clock clock) {
+                       OrdersProperties properties, OrdersMetrics metrics, Clock clock) {
         this.outbox = outbox;
         this.kafka = kafka;
         this.properties = properties;
+        this.metrics = metrics;
         this.clock = clock;
     }
 
@@ -53,6 +56,7 @@ public class OutboxRelay {
             } catch (Exception e) {
                 String error = describe(e);
                 event.recordFailure(error);
+                metrics.sendFailed(event.getEventType().name());
                 log.warn("Outbox event {} ({} for order {}) not sent, attempt {}: {}", event.getId(),
                         event.getEventType(), event.getAggregateId(), event.getAttempts(), event.getLastError());
                 if (e instanceof InterruptedException) {
@@ -61,6 +65,7 @@ public class OutboxRelay {
                 break;
             }
             event.markSent(clock.instant());
+            metrics.eventSent(event.getEventType().name());
             sent++;
         }
         return sent;

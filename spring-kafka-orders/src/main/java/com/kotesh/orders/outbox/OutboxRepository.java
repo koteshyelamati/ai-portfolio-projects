@@ -24,6 +24,9 @@ public interface OutboxRepository extends JpaRepository<OutboxEvent, Long> {
 
     long countBySentAtIsNull();
 
+    @Query("select min(e.createdAt) from OutboxEvent e where e.sentAt is null")
+    Instant findOldestUnsentCreatedAt();
+
     List<OutboxEvent> findByAggregateIdOrderByIdAsc(java.util.UUID aggregateId);
 
     /** Ids of rows sent before {@code cutoff}, oldest first; unsent rows are never returned. */
