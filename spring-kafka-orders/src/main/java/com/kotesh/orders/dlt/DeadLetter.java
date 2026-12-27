@@ -19,6 +19,7 @@ public record DeadLetter(
         String originalTopic,
         Integer originalPartition,
         Long originalOffset,
+        String originalGroup,
         String exceptionClass,
         String exceptionMessage,
         Instant replayedAt) {

@@ -31,7 +31,9 @@ import org.springframework.transaction.annotation.Transactional;
  * Lists dead-letter records and re-publishes one to the topic it came from. Each record is
  * replayed at most once ({@code dlt_replays}); the replayed record keeps its key, value and
  * {@code eventId}, so a consumer that already handled the event (e.g. it was dead-lettered
- * after a commit that did go through) skips it on its processed-events check.
+ * after a commit that did go through) skips it on its processed-events check. Every consumer
+ * group reads the replayed record, not just the one that failed: payments skip it by
+ * {@code eventId}, the projection drops it as a stale snapshot.
  */
 @Service
 public class DeadLetterService {
@@ -124,6 +126,7 @@ public class DeadLetterService {
                 text(h, KafkaHeaders.DLT_ORIGINAL_TOPIC),
                 number(h, KafkaHeaders.DLT_ORIGINAL_PARTITION, b -> ByteBuffer.wrap(b).getInt()),
                 number(h, KafkaHeaders.DLT_ORIGINAL_OFFSET, b -> ByteBuffer.wrap(b).getLong()),
+                text(h, KafkaHeaders.DLT_ORIGINAL_CONSUMER_GROUP),
                 text(h, KafkaHeaders.DLT_EXCEPTION_CAUSE_FQCN) != null
                         ? text(h, KafkaHeaders.DLT_EXCEPTION_CAUSE_FQCN) : text(h, KafkaHeaders.DLT_EXCEPTION_FQCN),
                 text(h, KafkaHeaders.DLT_EXCEPTION_MESSAGE),

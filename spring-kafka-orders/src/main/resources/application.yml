@@ -40,6 +40,8 @@ orders:
     retry-interval: 1s
   metrics:
     outbox-sample-interval: 10s
+  projection:
+    enabled: true
   housekeeping:
     interval: 1h
     batch-size: 1000
