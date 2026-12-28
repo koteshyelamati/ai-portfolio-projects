@@ -19,7 +19,22 @@
 
     <properties>
         <java.version>21</java.version>
+        <aws-msk-iam-auth.version>2.4.1</aws-msk-iam-auth.version>
+        <!-- One AWS SDK version for both aws-msk-iam-auth and the CloudWatch client -->
+        <aws-sdk.version>2.60.4</aws-sdk.version>
     </properties>
+
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>software.amazon.awssdk</groupId>
+                <artifactId>bom</artifactId>
+                <version>${aws-sdk.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
 
     <dependencies>
         <dependency>
@@ -43,8 +58,19 @@
             <artifactId>micrometer-registry-prometheus</artifactId>
         </dependency>
         <dependency>
+            <!-- Optional push to CloudWatch (orders.cloudwatch.enabled), for the outbox-lag alarm -->
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-registry-cloudwatch2</artifactId>
+        </dependency>
+        <dependency>
             <groupId>org.springframework.kafka</groupId>
             <artifactId>spring-kafka</artifactId>
+        </dependency>
+        <dependency>
+            <!-- SASL mechanism AWS_MSK_IAM for Amazon MSK; only used by the aws profile -->
+            <groupId>software.amazon.msk</groupId>
+            <artifactId>aws-msk-iam-auth</artifactId>
+            <version>${aws-msk-iam-auth.version}</version>
         </dependency>
         <dependency>
             <groupId>org.flywaydb</groupId>

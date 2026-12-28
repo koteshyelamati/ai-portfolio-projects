@@ -7,7 +7,8 @@ order — which in turn publishes the next event. A second consumer group keeps 
 projection** that drops stale snapshots. Records that can't be processed end up on a
 **dead-letter topic**, where an operator can inspect and **replay** them. Old bookkeeping rows are
 **cleaned up in batches**, and outbox lag, payment outcomes and DLT volume are exported to
-**Prometheus**.
+**Prometheus** (and to **CloudWatch** on AWS). It deploys to **ECS Fargate + Amazon MSK
+Serverless (IAM auth) + RDS PostgreSQL** from GitHub Actions through an OIDC role.
 
 ```mermaid
 flowchart LR
@@ -198,6 +199,7 @@ curl -s -X POST localhost:8080/orders -H 'Content-Type: application/json' \
 | Tests | Java 21 | `mvn verify` (PostgreSQL test skipped without Docker) |
 | Local, no Docker | Java 21 | `mvn spring-boot:test-run -Dspring-boot.run.main-class=com.kotesh.orders.LocalKafkaOrdersApplication` (in-process Kafka + H2) |
 | Full stack | Docker | `docker compose up --build --wait` (PostgreSQL 16 + Kafka 3.9 KRaft + service) |
+| AWS | an AWS account | see [deploy/DEPLOY.md](deploy/DEPLOY.md) |
 
 Then `scripts/smoke-test.sh [base-url]` places an order, checks the idempotent retry, waits for
 the payment consumer to confirm it and the projection to show it, checks the Prometheus meters
@@ -220,6 +222,20 @@ the token, then cancels the order. For the Docker-free runner, start it with
 | `orders.housekeeping.enabled` / `interval` / `batch-size` | `true` / `1h` / `1000` | |
 | `orders.housekeeping.outbox-retention` / `processed-events-retention` | `7d` / `30d` | |
 | `orders.metrics.outbox-sample-interval` | `10s` | |
+| `orders.cloudwatch.enabled` / `namespace` / `step` | `false` / `spring-kafka-orders` / `1m` | push `orders.*` meters to CloudWatch (on in the `aws` profile, namespace from `ORDERS_METRICS_NAMESPACE`) |
+| `SPRING_PROFILES_ACTIVE=postgres,aws` | | Amazon MSK with IAM auth: SASL_SSL + `AWS_MSK_IAM` for every Kafka client, credentials from the default AWS chain |
+
+## On AWS
+
+`deploy/template.yaml` is one CloudFormation stack: MSK Serverless (IAM auth only), RDS
+PostgreSQL 16 with an RDS-managed password, an admin token generated in Secrets Manager, the
+service on ECS Fargate behind an ALB (HTTPS when a certificate is given; `/actuator/prometheus`
+is not exposed), and two alarms — outbox lag and no healthy task — to an SNS topic. The task
+role may only use this service's two topics and two consumer groups and put metrics in the
+stack's own namespace. `.github/workflows/spring-kafka-orders-deploy.yml` checks the templates
+on every PR and, once `ORDERS_DEPLOY_ROLE_ARN` is set, builds the image, pushes it to ECR,
+deploys the stack and runs the smoke test through the load balancer. Setup, costs and
+operations: [deploy/DEPLOY.md](deploy/DEPLOY.md).
 
 ## Tests
 
@@ -237,10 +253,14 @@ the token, then cancels the order. For the Docker-free runner, start it with
 | `OrderFlowKafkaTest` | embedded broker: place → relay → payment → `ORDER_CONFIRMED`; declined; redelivery handled once; poison record → DLT and the consumer keeps going; projection reaches version 1; Prometheus scrape |
 | `DeadLetterReplayKafkaTest` | embedded broker: failing payment step → DLT → listing → replay after the fix → confirmed; second replay 409; 404 / 400 / 401 |
 | `PostgresSchemaTest` | PostgreSQL 16 (Testcontainers): schema, round trip, relay lock waiting, housekeeping deletes, projection lock |
+| `AwsProfileTest` | the `aws` profile gives the producer, consumers and admin client SASL_SSL + `AWS_MSK_IAM`; the default profile stays plaintext; the IAM callback handler and login module load |
+| `CloudWatchMetricsConfigTest` | what reaches `PutMetricData` (recording client): lag gauge as `orders.outbox.oldest.unsent.age.value` in **milliseconds**, tags as dimensions, only `orders.*` meters, registry only when enabled |
+| `deploy/tests` (pytest) | template ↔ service: topic and group ARNs match `application.yml` and the `@KafkaListener`s, the alarm matches the published metric name and unit, one namespace everywhere, secrets only via Secrets Manager, security-group chain, hidden metrics endpoint; the bootstrap-brokers handler; deploy roles scoped to the stack; the workflow passes every required parameter |
 
-74 tests (the 4 PostgreSQL ones are skipped without Docker, so 70 run locally). CI
-(`.github/workflows/spring-kafka-orders.yml`) runs `mvn verify` with Docker and the Compose smoke
-test.
+81 Java tests (the 4 PostgreSQL ones are skipped without Docker, so 77 run locally) and 36
+pytest checks on the deploy templates. CI (`.github/workflows/spring-kafka-orders.yml`) runs
+`mvn verify` with Docker and the Compose smoke test; `spring-kafka-orders-deploy.yml` runs
+`cfn-lint` and the template tests.
 
 ## Status
 
@@ -248,5 +268,7 @@ test.
   Compose stack, CI.
 - Day 2 (2026-12-27): housekeeping, Prometheus metrics, DLT inspection and at-most-once replay,
   order projection with stale-snapshot dropping.
-- Next: an AWS deploy — ECS Fargate + RDS PostgreSQL + Amazon MSK Serverless with IAM auth, OIDC
-  deploy workflow, DEPLOY.md.
+- Day 3 (2026-12-28): AWS — `aws` profile with MSK IAM auth, CloudWatch export of the service's
+  meters, CloudFormation for ECS Fargate + MSK Serverless + RDS with outbox-lag and healthy-task
+  alarms, OIDC deploy roles and workflow (skipped until a role is configured), DEPLOY.md.
+- ✅ Complete.

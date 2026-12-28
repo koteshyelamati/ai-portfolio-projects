@@ -1,0 +1,580 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  spring-kafka-orders on AWS - order service on ECS Fargate behind an ALB, Amazon MSK
+  Serverless (IAM auth), RDS PostgreSQL 16, admin token in Secrets Manager, outbox-lag and
+  healthy-task alarms. See DEPLOY.md.
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC to deploy into (the default VPC works).
+  PublicSubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: At least two subnets in different AZs for the load balancer.
+  AppSubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: >-
+      Two or three subnets in different AZs for the tasks, the database and the MSK cluster.
+      Private subnets with a NAT gateway are best; public subnets work with AssignPublicIp=ENABLED.
+  AssignPublicIp:
+    Type: String
+    AllowedValues: [ENABLED, DISABLED]
+    Default: DISABLED
+    Description: ENABLED when AppSubnetIds are public subnets without a NAT gateway.
+  Image:
+    Type: String
+    Description: Image URI, e.g. 123456789012.dkr.ecr.eu-west-1.amazonaws.com/spring-kafka-orders:<sha>
+  DesiredCount:
+    Type: Number
+    Default: 1
+    MinValue: 0
+    MaxValue: 6
+    Description: >-
+      Tasks. Every task runs the relay, both consumers and housekeeping; the relay's row lock and
+      the consumer groups make more than one task safe. More than 3 adds no consumers (3 partitions).
+  Cpu:
+    Type: Number
+    Default: 512
+    AllowedValues: [256, 512, 1024, 2048]
+  Memory:
+    Type: Number
+    Default: 1024
+    AllowedValues: [512, 1024, 2048, 4096]
+    Description: MiB. The JVM heap is 75% of this (MaxRAMPercentage in the Dockerfile).
+  DbInstanceClass:
+    Type: String
+    Default: db.t4g.micro
+  CertificateArn:
+    Type: String
+    Default: ""
+    Description: >-
+      ACM certificate for HTTPS on the load balancer. Empty = HTTP only, which sends the admin
+      token in clear text; set this for anything but a short-lived test.
+  AlarmEmail:
+    Type: String
+    Default: ""
+    Description: Optional address subscribed to the alarm topic (confirm the email AWS sends).
+  OutboxLagAlarmSeconds:
+    Type: Number
+    Default: 300
+    MinValue: 30
+    Description: Alarm when the oldest unsent outbox row is older than this for 5 minutes.
+
+Conditions:
+  HasCertificate: !Not [!Equals [!Ref CertificateArn, ""]]
+  HasAlarmEmail: !Not [!Equals [!Ref AlarmEmail, ""]]
+
+Resources:
+  # ---------------------------------------------------------------- networking
+  AlbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Orders ALB - HTTP and HTTPS from anywhere
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+
+  ServiceSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Orders tasks - 8080 from the ALB only
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 8080
+          ToPort: 8080
+          SourceSecurityGroupId: !Ref AlbSecurityGroup
+
+  DbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Orders database - 5432 from the tasks only
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          SourceSecurityGroupId: !Ref ServiceSecurityGroup
+
+  KafkaSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Orders MSK Serverless - 9098 (SASL_SSL, IAM) from the tasks only
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 9098
+          ToPort: 9098
+          SourceSecurityGroupId: !Ref ServiceSecurityGroup
+
+  # ---------------------------------------------------------------- Kafka
+  KafkaCluster:
+    Type: AWS::MSK::ServerlessCluster
+    Properties:
+      ClusterName: !Sub ${AWS::StackName}-kafka
+      ClientAuthentication:
+        Sasl:
+          Iam:
+            Enabled: true
+      VpcConfigs:
+        - SubnetIds: !Ref AppSubnetIds
+          SecurityGroups: [!Ref KafkaSecurityGroup]
+
+  BootstrapBrokersFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: get-bootstrap-brokers
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: kafka:GetBootstrapBrokers
+                Resource: !Ref KafkaCluster
+
+  BootstrapBrokersFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: Returns the IAM bootstrap brokers of the stack's MSK Serverless cluster
+      Runtime: python3.13
+      Handler: index.handler
+      Timeout: 30
+      MemorySize: 128
+      Role: !GetAtt BootstrapBrokersFunctionRole.Arn
+      Code:
+        # Keep in sync with bootstrap_brokers.py (deploy/tests checks that they match).
+        ZipFile: |
+          # CloudFormation custom resource: returns the IAM bootstrap brokers of an MSK cluster.
+          # AWS::MSK::ServerlessCluster has no attribute for them, so the stack asks the Kafka API.
+          # Runs inline (ZipFile) in template.yaml, which is where cfnresponse comes from;
+          # keep the two copies identical (deploy/tests checks that they match).
+          import boto3
+          import cfnresponse
+
+
+          def handler(event, context):
+              physical_id = event.get("PhysicalResourceId", "bootstrap-brokers")
+              try:
+                  if event["RequestType"] == "Delete":
+                      cfnresponse.send(event, context, cfnresponse.SUCCESS, {}, physical_id)
+                      return
+                  arn = event["ResourceProperties"]["ClusterArn"]
+                  response = boto3.client("kafka").get_bootstrap_brokers(ClusterArn=arn)
+                  brokers = response.get("BootstrapBrokerStringSaslIam")
+                  if not brokers:
+                      raise ValueError("cluster has no IAM bootstrap brokers (is IAM auth enabled?)")
+                  cfnresponse.send(event, context, cfnresponse.SUCCESS, {"Brokers": brokers}, arn)
+              except Exception as e:  # always answer, or the stack waits an hour for the timeout
+                  cfnresponse.send(event, context, cfnresponse.FAILED, {}, physical_id, reason=str(e)[:500])
+
+  BootstrapBrokers:
+    Type: Custom::MskBootstrapBrokers
+    Properties:
+      ServiceToken: !GetAtt BootstrapBrokersFunction.Arn
+      ClusterArn: !Ref KafkaCluster
+
+  # ---------------------------------------------------------------- database
+  DbSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: Orders database subnets
+      SubnetIds: !Ref AppSubnetIds
+
+  Database:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      Engine: postgres
+      EngineVersion: "16"
+      DBInstanceClass: !Ref DbInstanceClass
+      AllocatedStorage: 20
+      StorageType: gp3
+      StorageEncrypted: true
+      DBName: orders
+      MasterUsername: orders
+      # RDS generates the password, keeps it in Secrets Manager and rotates it.
+      ManageMasterUserPassword: true
+      DBSubnetGroupName: !Ref DbSubnetGroup
+      VPCSecurityGroups: [!Ref DbSecurityGroup]
+      PubliclyAccessible: false
+      BackupRetentionPeriod: 7
+      DeletionProtection: false
+      AutoMinorVersionUpgrade: true
+      CopyTagsToSnapshot: true
+
+  # ---------------------------------------------------------------- secrets
+  AdminTokenSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      # A fixed prefix lets the deploy role read just this stack's secrets (smoke test).
+      Name: !Sub ${AWS::StackName}/admin-token
+      Description: Bearer token for /admin/dlt (dead-letter listing and replay)
+      GenerateSecretString:
+        PasswordLength: 48
+        ExcludePunctuation: true
+
+  # ---------------------------------------------------------------- service on ECS
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /ecs/${AWS::StackName}/orders
+      RetentionInDays: 30
+
+  Cluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterSettings:
+        - Name: containerInsights
+          Value: enabled
+
+  TaskExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ecs-tasks.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+      Policies:
+        - PolicyName: read-secrets
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource:
+                  - !GetAtt Database.MasterUserSecret.SecretArn
+                  - !Ref AdminTokenSecret
+
+  # What the running service may do: its own topics and groups on its own cluster, and
+  # metrics in its own namespace. Nothing else.
+  TaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ecs-tasks.amazonaws.com}
+            Action: sts:AssumeRole
+            Condition:
+              ArnLike:
+                aws:SourceArn: !Sub arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:*
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: kafka
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: Cluster
+                Effect: Allow
+                # WriteDataIdempotently: the producer runs with enable.idempotence=true.
+                Action:
+                  - kafka-cluster:Connect
+                  - kafka-cluster:DescribeCluster
+                  - kafka-cluster:WriteDataIdempotently
+                Resource: !Ref KafkaCluster
+              - Sid: Topics
+                Effect: Allow
+                # CreateTopic: the service declares orders.events and its DLT at startup.
+                Action:
+                  - kafka-cluster:CreateTopic
+                  - kafka-cluster:DescribeTopic
+                  - kafka-cluster:WriteData
+                  - kafka-cluster:ReadData
+                Resource:
+                  - !Sub
+                    - arn:${AWS::Partition}:kafka:${AWS::Region}:${AWS::AccountId}:topic/${AWS::StackName}-kafka/${ClusterUuid}/orders.events
+                    - ClusterUuid: !Select [2, !Split ["/", !Ref KafkaCluster]]
+                  - !Sub
+                    - arn:${AWS::Partition}:kafka:${AWS::Region}:${AWS::AccountId}:topic/${AWS::StackName}-kafka/${ClusterUuid}/orders.events.DLT
+                    - ClusterUuid: !Select [2, !Split ["/", !Ref KafkaCluster]]
+              - Sid: ConsumerGroups
+                Effect: Allow
+                Action:
+                  - kafka-cluster:AlterGroup
+                  - kafka-cluster:DescribeGroup
+                Resource:
+                  - !Sub
+                    - arn:${AWS::Partition}:kafka:${AWS::Region}:${AWS::AccountId}:group/${AWS::StackName}-kafka/${ClusterUuid}/orders-payments
+                    - ClusterUuid: !Select [2, !Split ["/", !Ref KafkaCluster]]
+                  - !Sub
+                    - arn:${AWS::Partition}:kafka:${AWS::Region}:${AWS::AccountId}:group/${AWS::StackName}-kafka/${ClusterUuid}/orders-projection
+                    - ClusterUuid: !Select [2, !Split ["/", !Ref KafkaCluster]]
+        - PolicyName: metrics
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: PutOwnMetrics
+                Effect: Allow
+                Action: cloudwatch:PutMetricData
+                Resource: "*" # PutMetricData has no resource ARNs; limited by namespace instead
+                Condition:
+                  StringEquals:
+                    cloudwatch:namespace: !Sub spring-kafka-orders/${AWS::StackName}
+
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub ${AWS::StackName}-orders
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: !Ref Cpu
+      Memory: !Ref Memory
+      RuntimePlatform:
+        CpuArchitecture: X86_64
+        OperatingSystemFamily: LINUX
+      ExecutionRoleArn: !GetAtt TaskExecutionRole.Arn
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      ContainerDefinitions:
+        - Name: orders
+          Image: !Ref Image
+          Essential: true
+          PortMappings:
+            - ContainerPort: 8080
+              Protocol: tcp
+          Environment:
+            - Name: SPRING_PROFILES_ACTIVE
+              Value: postgres,aws
+            - Name: DATABASE_URL
+              Value: !Sub jdbc:postgresql://${Database.Endpoint.Address}:${Database.Endpoint.Port}/orders
+            - Name: KAFKA_BOOTSTRAP_SERVERS
+              Value: !GetAtt BootstrapBrokers.Brokers
+            - Name: ORDERS_METRICS_NAMESPACE
+              Value: !Sub spring-kafka-orders/${AWS::StackName}
+            - Name: AWS_REGION
+              Value: !Ref AWS::Region
+          Secrets:
+            # JSON keys of the RDS-managed secret: <secret-arn>:<json-key>::
+            - Name: DATABASE_USERNAME
+              ValueFrom: !Sub "${Database.MasterUserSecret.SecretArn}:username::"
+            - Name: DATABASE_PASSWORD
+              ValueFrom: !Sub "${Database.MasterUserSecret.SecretArn}:password::"
+            - Name: ORDERS_ADMIN_TOKEN
+              ValueFrom: !Ref AdminTokenSecret
+          HealthCheck:
+            Command: ["CMD-SHELL", "wget -qO /dev/null http://127.0.0.1:8080/actuator/health/liveness || exit 1"]
+            Interval: 15
+            Timeout: 3
+            Retries: 3
+            StartPeriod: 60
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: orders
+
+  LoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Type: application
+      Scheme: internet-facing
+      Subnets: !Ref PublicSubnetIds
+      SecurityGroups: [!Ref AlbSecurityGroup]
+      LoadBalancerAttributes:
+        - Key: routing.http.drop_invalid_header_fields.enabled
+          Value: "true"
+
+  TargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      VpcId: !Ref VpcId
+      TargetType: ip
+      Protocol: HTTP
+      Port: 8080
+      HealthCheckPath: /actuator/health/readiness
+      HealthCheckIntervalSeconds: 15
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 3
+      Matcher: {HttpCode: "200"}
+      TargetGroupAttributes:
+        # server.shutdown=graceful finishes in-flight requests within this window.
+        - Key: deregistration_delay.timeout_seconds
+          Value: "30"
+
+  HttpListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref LoadBalancer
+      Protocol: HTTP
+      Port: 80
+      DefaultActions: !If
+        - HasCertificate
+        - - Type: redirect
+            RedirectConfig:
+              Protocol: HTTPS
+              Port: "443"
+              StatusCode: HTTP_301
+        - - Type: forward
+            TargetGroupArn: !Ref TargetGroup
+
+  HttpsListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Condition: HasCertificate
+    Properties:
+      LoadBalancerArn: !Ref LoadBalancer
+      Protocol: HTTPS
+      Port: 443
+      SslPolicy: ELBSecurityPolicy-TLS13-1-2-2021-06
+      Certificates:
+        - CertificateArn: !Ref CertificateArn
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref TargetGroup
+
+  # Prometheus scrapes from inside the VPC; on the internet the metrics stay private
+  # (the tasks push them to CloudWatch instead).
+  HideMetricsRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !If [HasCertificate, !Ref HttpsListener, !Ref HttpListener]
+      Priority: 10
+      Conditions:
+        - Field: path-pattern
+          PathPatternConfig:
+            Values: ["/actuator/prometheus", "/actuator/prometheus/*"]
+      Actions:
+        - Type: fixed-response
+          FixedResponseConfig:
+            StatusCode: "404"
+            ContentType: text/plain
+            MessageBody: Not Found
+
+  Service:
+    Type: AWS::ECS::Service
+    DependsOn: HttpListener
+    Properties:
+      Cluster: !Ref Cluster
+      LaunchType: FARGATE
+      TaskDefinition: !Ref TaskDefinition
+      DesiredCount: !Ref DesiredCount
+      HealthCheckGracePeriodSeconds: 120
+      DeploymentConfiguration:
+        MinimumHealthyPercent: 100
+        MaximumPercent: 200
+        DeploymentCircuitBreaker:
+          Enable: true
+          Rollback: true
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: !Ref AssignPublicIp
+          Subnets: !Ref AppSubnetIds
+          SecurityGroups: [!Ref ServiceSecurityGroup]
+      LoadBalancers:
+        - ContainerName: orders
+          ContainerPort: 8080
+          TargetGroupArn: !Ref TargetGroup
+
+  # ---------------------------------------------------------------- alarms
+  AlarmTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      KmsMasterKeyId: alias/aws/sns
+
+  AlarmEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasAlarmEmail
+    Properties:
+      TopicArn: !Ref AlarmTopic
+      Protocol: email
+      Endpoint: !Ref AlarmEmail
+
+  # The service pushes orders.* meters to spring-kafka-orders/<stack> (aws profile).
+  # Micrometer sends the lag gauge as orders.outbox.oldest.unsent.age.value in milliseconds
+  # (CloudWatchMetricsConfigTest); the expression turns it into seconds for the threshold.
+  # Every task reports the same database-wide value, so Maximum is the lag.
+  OutboxLagAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: >-
+        The oldest unsent outbox row is too old - the relay can't reach Kafka or is stuck.
+        Events are safe in the database and go out once it recovers.
+      ComparisonOperator: GreaterThanThreshold
+      Threshold: !Ref OutboxLagAlarmSeconds
+      EvaluationPeriods: 5
+      DatapointsToAlarm: 5
+      # No data means no task is running; TasksAlarm covers that.
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
+      Metrics:
+        - Id: lagMs
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: !Sub spring-kafka-orders/${AWS::StackName}
+              MetricName: orders.outbox.oldest.unsent.age.value
+            Period: 60
+            Stat: Maximum
+            Unit: Milliseconds
+        - Id: lagSeconds
+          Label: Oldest unsent outbox row (s)
+          Expression: lagMs / 1000
+          ReturnData: true
+
+  TasksAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: No healthy order service task behind the load balancer.
+      Namespace: AWS/ApplicationELB
+      MetricName: HealthyHostCount
+      Dimensions:
+        - Name: LoadBalancer
+          Value: !GetAtt LoadBalancer.LoadBalancerFullName
+        - Name: TargetGroup
+          Value: !GetAtt TargetGroup.TargetGroupFullName
+      Statistic: Minimum
+      Period: 60
+      EvaluationPeriods: 3
+      ComparisonOperator: LessThanThreshold
+      Threshold: 1
+      TreatMissingData: breaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
+
+Outputs:
+  ServiceUrl:
+    Description: Base URL of the order service
+    Value: !If
+      - HasCertificate
+      - !Sub https://${LoadBalancer.DNSName}
+      - !Sub http://${LoadBalancer.DNSName}
+  ClusterName:
+    Value: !Ref Cluster
+  ServiceName:
+    Value: !GetAtt Service.Name
+  KafkaClusterArn:
+    Value: !Ref KafkaCluster
+  KafkaBootstrapBrokers:
+    Description: IAM (SASL_SSL, port 9098) bootstrap brokers, reachable from inside the VPC
+    Value: !GetAtt BootstrapBrokers.Brokers
+  AdminTokenSecretArn:
+    Description: "aws secretsmanager get-secret-value --secret-id <this> --query SecretString"
+    Value: !Ref AdminTokenSecret
+  DatabaseSecretArn:
+    Value: !GetAtt Database.MasterUserSecret.SecretArn
+  AlarmTopicArn:
+    Value: !Ref AlarmTopic
+  MetricsNamespace:
+    Value: !Sub spring-kafka-orders/${AWS::StackName}

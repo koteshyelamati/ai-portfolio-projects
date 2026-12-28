@@ -6,6 +6,8 @@
 #
 #   scripts/smoke-test.sh [base-url]      (default http://localhost:8080)
 #   ADMIN_TOKEN=...                       (Compose default: local-admin-token-change-me)
+#   SMOKE_METRICS=hidden                  behind the AWS load balancer, which answers 404 for
+#                                         /actuator/prometheus: check that instead of the meters
 set -euo pipefail
 
 BASE="${1:-http://localhost:8080}"
@@ -63,12 +65,18 @@ done
 [ "$view" = CONFIRMED ] || fail "projection shows $view for order $id"
 echo "Projection shows the order as CONFIRMED"
 
-metrics=$(curl -fsS "$BASE/actuator/prometheus")
-for meter in 'orders_outbox_sent_total{type="ORDER_PLACED"}' 'orders_payments_total{outcome="CONFIRMED"}' \
-             'orders_projection_snapshots_total{result="APPLIED"}' 'orders_outbox_unsent ' 'orders_outbox_oldest_unsent_age_seconds '; do
-  grep -qF "$meter" <<<"$metrics" || fail "/actuator/prometheus has no $meter"
-done
-echo "Prometheus meters present"
+if [ "${SMOKE_METRICS:-visible}" = hidden ]; then
+  status=$(curl -sS -o /dev/null -w '%{http_code}' "$BASE/actuator/prometheus")
+  [ "$status" = 404 ] || fail "/actuator/prometheus should be hidden but returned $status"
+  echo "Prometheus endpoint is not public"
+else
+  metrics=$(curl -fsS "$BASE/actuator/prometheus")
+  for meter in 'orders_outbox_sent_total{type="ORDER_PLACED"}' 'orders_payments_total{outcome="CONFIRMED"}' \
+               'orders_projection_snapshots_total{result="APPLIED"}' 'orders_outbox_unsent ' 'orders_outbox_oldest_unsent_age_seconds '; do
+    grep -qF "$meter" <<<"$metrics" || fail "/actuator/prometheus has no $meter"
+  done
+  echo "Prometheus meters present"
+fi
 
 if [ -n "${ADMIN_TOKEN:-}" ]; then
   status=$(curl -sS -o /dev/null -w '%{http_code}' "$BASE/admin/dlt")
