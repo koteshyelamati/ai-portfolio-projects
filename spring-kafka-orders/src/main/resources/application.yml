@@ -40,6 +40,11 @@ orders:
     retry-interval: 1s
   metrics:
     outbox-sample-interval: 10s
+  cloudwatch:
+    # Pushes orders.* meters to CloudWatch; the aws profile turns it on.
+    enabled: false
+    namespace: spring-kafka-orders
+    step: 1m
   projection:
     enabled: true
   housekeeping:

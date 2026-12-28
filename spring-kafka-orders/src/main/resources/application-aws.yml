@@ -10,3 +10,9 @@ spring:
       sasl.mechanism: AWS_MSK_IAM
       sasl.jaas.config: software.amazon.msk.auth.iam.IAMLoginModule required;
       sasl.client.callback.handler.class: software.amazon.msk.auth.iam.IAMClientCallbackHandler
+
+orders:
+  cloudwatch:
+    enabled: true
+    # The stack passes its own namespace so two stacks in one account don't mix metrics.
+    namespace: ${ORDERS_METRICS_NAMESPACE:spring-kafka-orders}
