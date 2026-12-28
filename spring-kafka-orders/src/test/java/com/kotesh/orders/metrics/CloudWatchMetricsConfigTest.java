@@ -22,7 +22,7 @@ import software.amazon.awssdk.services.cloudwatch.model.PutMetricDataResponse;
 
 /**
  * What actually reaches PutMetricData. The outbox-lag alarm in deploy/template.yaml uses the
- * name, unit and namespace asserted here (DeployTemplateMetricsTest keeps the two in step).
+ * name, unit and namespace asserted here (deploy/tests/test_template.py reads LAG_METRIC from this file).
  */
 class CloudWatchMetricsConfigTest {
 
