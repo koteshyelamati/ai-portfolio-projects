@@ -2,31 +2,72 @@
 
 ## Active project
 
-**spring-kafka-orders** — 🚧 in progress (started 2026-12-26, day 2 of 3 done). Event-driven
-order service (Spring Boot 3.5 / Java 21): REST API with Idempotency-Key, transactional outbox →
-Kafka relay, idempotent payment consumer with retries + DLT, order projection, DLT replay,
-housekeeping, Prometheus metrics. Day 2 is merged (PR #94). CI runs `mvn verify` (74 tests, incl.
-4 on PostgreSQL via Testcontainers) and a Compose smoke test against real Kafka + PostgreSQL.
+None is in progress. **spring-kafka-orders** is complete (2026-12-28). The next run starts the
+LangChain tool-calling agent (see Next steps).
 
-**s3-glue-pipeline** — ✅ complete (2026-12-25). Deploy workflow is in place but skipped
+**spring-kafka-orders**: ✅ complete (2026-12-26 → 2026-12-28). Event-driven order service
+(Spring Boot 3.5 / Java 21): REST API with Idempotency-Key, transactional outbox → Kafka relay,
+idempotent payment consumer with retries + DLT, order projection, DLT replay, housekeeping,
+Prometheus/CloudWatch metrics. On AWS: ECS Fargate + MSK Serverless (IAM) + RDS. The deploy
+workflow is skipped until `ORDERS_DEPLOY_ROLE_ARN` is set (see `spring-kafka-orders/deploy/DEPLOY.md`).
+**s3-glue-pipeline**: ✅ complete (2026-12-25). Deploy workflow is in place but skipped
 until `PIPELINE_DEPLOY_ROLE_ARN` is set (see `s3-glue-pipeline/deploy/DEPLOY.md`).
-**langgraph-research-agent** — ✅ complete (2026-12-24).
-**react-lambda-dashboard** — ✅ complete (2026-12-20). Deploy workflow skipped until
+**langgraph-research-agent**: ✅ complete (2026-12-24).
+**react-lambda-dashboard**: ✅ complete (2026-12-20). Deploy workflow skipped until
 `DASHBOARD_DEPLOY_ROLE_ARN` is set (see `react-lambda-dashboard/deploy/DEPLOY.md`).
-**springboot-angular-tasks** — ✅ complete (2026-12-18).
-**rag-chatbot** — ✅ complete (2026-12-16).
+**springboot-angular-tasks**: ✅ complete (2026-12-18).
+**rag-chatbot**: ✅ complete (2026-12-16).
 
 ## Next steps
 
-1. spring-kafka-orders day 3 — AWS: CloudFormation for ECS Fargate + RDS PostgreSQL + Amazon
-   MSK Serverless (IAM auth via `aws-msk-iam-auth`, SASL_SSL profile), admin token from Secrets
-   Manager, the outbox-lag gauge as a CloudWatch alarm (or a Prometheus rule in the docs), OIDC
-   deploy workflow skipped until a role is configured (same pattern as the other projects),
-   DEPLOY.md; then mark complete.
-2. After that, the alternative Python/AI project: a LangChain tool-calling agent over the
-   springboot-angular-tasks REST API, with offline evals.
+1. New project `tasks-agent`: a LangChain tool-calling agent (Python, FastAPI) over the
+   springboot-angular-tasks REST API. Day 1: typed tools generated from the API (list, create,
+   move and close tasks), a fake HTTP backend for tests, and an offline eval set of about 20
+   requests with expected tool calls, scored in CI without calling an LLM. Day 2: a
+   confirmation step before destructive actions (LangGraph interrupt), a streaming endpoint
+   and a small React chat panel. Day 3: deploy on Lambda + API Gateway next to the tasks stack.
+2. Possible spring-kafka-orders follow-ups: a DLT alarm. Its meter carries an `exception`
+   dimension, so the alarm needs a Metrics Insights query. Also autoscaling on consumer lag.
 
 ## Run history
+
+### 2026-12-28: spring-kafka-orders day 3, AWS (project complete)
+- Issues: #96 (aws profile, MSK IAM), #97 (CloudWatch export + lag alarm), #98 (CloudFormation),
+  #99 (OIDC roles + deploy workflow), #100 (DEPLOY.md, READMEs, complete)
+- PR #101 (14 commits):
+  - **`aws` profile:** `aws-msk-iam-auth` 2.4.1, with SASL_SSL + `AWS_MSK_IAM` for the producer,
+    both consumers and the admin client. The AWS SDK BOM 2.60.4 gives one SDK version.
+  - **CloudWatch:** an optional Micrometer registry (`orders.cloudwatch.*`, on in the profile)
+    that pushes only `orders.*` meters.
+  - **`deploy/template.yaml`:** MSK Serverless (IAM only), RDS PostgreSQL 16 with a managed
+    password, and an admin token generated in Secrets Manager as `<stack>/admin-token`. Fargate
+    runs behind an ALB, with HTTPS + redirect when given a certificate and a 404 for
+    `/actuator/prometheus`. The task role covers only `orders.events`, its DLT and the two
+    consumer groups, and puts metrics only in `spring-kafka-orders/<stack>`. A custom-resource
+    Lambda reads the IAM bootstrap brokers. Alarms for outbox lag (metric math ms → s, 5 min)
+    and no healthy task go to SNS.
+  - **`deploy/github-oidc-role.yaml`:** ECR repository with immutable tags, an OIDC deploy role
+    limited to the `orders-production` environment, and an execution role scoped to the
+    stack's generated names.
+  - **`spring-kafka-orders-deploy` workflow:** cfn-lint + pytest on PRs. On main it builds the
+    image, pushes it to ECR, deploys, waits until stable and runs the smoke test through the
+    ALB with the token masked. It is skipped until a role is set.
+  - **Smoke test:** new `SMOKE_METRICS=hidden` mode.
+  - **Tests:** 81 Java (was 74; `AwsProfileTest`, `CloudWatchMetricsConfigTest`) and 36 pytest
+    template checks. CI green: verify, compose, check.
+  - **Caught while building:**
+    - Micrometer's CloudWatch registry publishes the lag gauge as
+      `orders.outbox.oldest.unsent.age.value` in **milliseconds**, not
+      `orders.outbox.oldest.unsent.age` in seconds. An alarm written from the Prometheus name
+      would never have fired. A Python test now reads the metric name from the Java test, so
+      the two can't drift.
+    - `aws-msk-iam-auth` pulled SDK 2.60.4 while the CloudWatch client wanted 2.31.78. The BOM
+      fixes that.
+    - Exposing the app through the ALB would also have published `/actuator/prometheus`.
+- OPEN_SOURCE_IDEAS.md: added micrometer #6579 (AWS SDK v2 metrics binder) and citrus #2339
+  (YAML DSL docs checklist, JMS/JDBC pages open). Retired langchain-aws #1620, aws-sdk-pandas
+  #3632, spring-kafka #5061 and langgraph #10250, which now have PRs. GitHub search
+  (`search/issues`) works from here for checking state and linked PRs.
 
 ### 2026-12-27 — spring-kafka-orders day 2: housekeeping, metrics, DLT replay, projection
 - Issues: #89 (housekeeping), #90 (Prometheus metrics), #91 (DLT inspection + replay), #92 (order projection), #93 (smoke test, docs)
