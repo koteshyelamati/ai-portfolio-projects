@@ -19,6 +19,7 @@
 
     <properties>
         <java.version>21</java.version>
+        <aws-msk-iam-auth.version>2.4.1</aws-msk-iam-auth.version>
     </properties>
 
     <dependencies>
@@ -45,6 +46,12 @@
         <dependency>
             <groupId>org.springframework.kafka</groupId>
             <artifactId>spring-kafka</artifactId>
+        </dependency>
+        <dependency>
+            <!-- SASL mechanism AWS_MSK_IAM for Amazon MSK; only used by the aws profile -->
+            <groupId>software.amazon.msk</groupId>
+            <artifactId>aws-msk-iam-auth</artifactId>
+            <version>${aws-msk-iam-auth.version}</version>
         </dependency>
         <dependency>
             <groupId>org.flywaydb</groupId>

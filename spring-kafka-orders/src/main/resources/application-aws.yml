@@ -1,0 +1,12 @@
+# Amazon MSK with IAM access control (MSK Serverless only accepts IAM; port 9098).
+# Use together with the postgres profile: SPRING_PROFILES_ACTIVE=postgres,aws.
+# Credentials come from the default AWS chain (the ECS task role on Fargate), and the role's
+# kafka-cluster:* permissions decide which topics and groups the service may use.
+spring:
+  kafka:
+    # spring.kafka.properties.* applies to the producer, every consumer and the admin client.
+    properties:
+      security.protocol: SASL_SSL
+      sasl.mechanism: AWS_MSK_IAM
+      sasl.jaas.config: software.amazon.msk.auth.iam.IAMLoginModule required;
+      sasl.client.callback.handler.class: software.amazon.msk.auth.iam.IAMClientCallbackHandler
