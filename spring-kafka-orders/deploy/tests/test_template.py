@@ -204,3 +204,17 @@ def test_http_redirects_to_https_when_a_certificate_is_given(template):
 def test_target_group_checks_readiness_not_liveness(template, container):
     assert template["Resources"]["TargetGroup"]["Properties"]["HealthCheckPath"] == "/actuator/health/readiness"
     assert "liveness" in " ".join(container["HealthCheck"]["Command"])
+
+
+def test_prometheus_endpoint_is_not_exposed_through_the_load_balancer(template):
+    rule = template["Resources"]["HideMetricsRule"]["Properties"]
+    # Attached to whichever listener forwards to the service.
+    assert rule["ListenerArn"] == {"Fn::If": ["HasCertificate", {"Ref": "HttpsListener"}, {"Ref": "HttpListener"}]}
+    (condition,) = rule["Conditions"]
+    assert "/actuator/prometheus" in condition["PathPatternConfig"]["Values"]
+    (action,) = rule["Actions"]
+    assert action["Type"] == "fixed-response" and action["FixedResponseConfig"]["StatusCode"] == "404"
+
+
+def test_admin_token_secret_name_is_prefixed_with_the_stack(template):
+    assert template["Resources"]["AdminTokenSecret"]["Properties"]["Name"] == {"Fn::Sub": "${AWS::StackName}/admin-token"}

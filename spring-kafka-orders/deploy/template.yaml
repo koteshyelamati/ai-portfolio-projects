@@ -222,6 +222,8 @@ Resources:
   AdminTokenSecret:
     Type: AWS::SecretsManager::Secret
     Properties:
+      # A fixed prefix lets the deploy role read just this stack's secrets (smoke test).
+      Name: !Sub ${AWS::StackName}/admin-token
       Description: Bearer token for /admin/dlt (dead-letter listing and replay)
       GenerateSecretString:
         PasswordLength: 48
@@ -440,6 +442,24 @@ Resources:
       DefaultActions:
         - Type: forward
           TargetGroupArn: !Ref TargetGroup
+
+  # Prometheus scrapes from inside the VPC; on the internet the metrics stay private
+  # (the tasks push them to CloudWatch instead).
+  HideMetricsRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !If [HasCertificate, !Ref HttpsListener, !Ref HttpListener]
+      Priority: 10
+      Conditions:
+        - Field: path-pattern
+          PathPatternConfig:
+            Values: ["/actuator/prometheus", "/actuator/prometheus/*"]
+      Actions:
+        - Type: fixed-response
+          FixedResponseConfig:
+            StatusCode: "404"
+            ContentType: text/plain
+            MessageBody: Not Found
 
   Service:
     Type: AWS::ECS::Service
