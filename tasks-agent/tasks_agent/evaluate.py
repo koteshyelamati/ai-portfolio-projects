@@ -92,13 +92,13 @@ def seed(board: dict[str, Any]) -> FakeTasksBackend:
     return backend
 
 
-def args_match(expected: dict[str, Any], actual: dict[str, Any]) -> bool:
+def args_match(expected: dict[str, Any], actual: dict[str, Any], name: str = "") -> bool:
     """Every expected argument is present with the same value (enums and dates compared as text)."""
     def norm(value: Any) -> Any:
         return getattr(value, "value", value) if not isinstance(value, (date,)) else value.isoformat()
 
     # An omitted optional argument equals its default, which the eval writes as {} for list_tasks.
-    defaults = {"overdue": False, "status": None}
+    defaults = {"overdue": False, "status": None} if name == "list_tasks" else {}
     for key, want in expected.items():
         have = actual.get(key, defaults.get(key, "__missing__"))
         if norm(have) != want and str(norm(have)).strip() != str(want).strip():
@@ -115,7 +115,7 @@ def score_calls(expected: list[dict[str, Any]], actual: list[dict[str, Any]]) ->
     matched, cursor = 0, 0
     for call in actual:
         for index in range(cursor, len(expected)):
-            if expected[index]["name"] == call["name"] and args_match(expected[index]["args"], call["args"]):
+            if expected[index]["name"] == call["name"] and args_match(expected[index]["args"], call["args"], call["name"]):
                 matched += 1
                 cursor = index + 1
                 break
