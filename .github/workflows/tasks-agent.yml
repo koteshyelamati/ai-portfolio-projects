@@ -1,0 +1,33 @@
+name: tasks-agent
+
+on:
+  push:
+    branches: [main]
+    paths: ["tasks-agent/**", ".github/workflows/tasks-agent.yml"]
+  pull_request:
+    paths: ["tasks-agent/**", ".github/workflows/tasks-agent.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tasks-agent
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: tasks-agent/requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest -q
+      # The offline model is deterministic, so hold it to its current score (24/24).
+      - name: Tool-call evaluation (offline, no LLM)
+        run: python -m tasks_agent.evaluate --min-pass-rate 1.0 --min-precision 1.0 --min-recall 1.0
