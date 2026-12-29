@@ -1,0 +1,38 @@
+import io
+
+import pytest
+
+from tasks_agent.cli import main
+from tasks_agent.config import Settings, demo_backend
+
+
+def test_settings_from_env():
+    settings = Settings.from_env({"TASKS_API_URL": "http://api:8080", "TASKS_AGENT_LLM": "OpenAI",
+                                  "TASKS_AGENT_FAKE": "1", "TASKS_AGENT_MAX_STEPS": "4"})
+    assert settings == Settings(api_url="http://api:8080", llm="openai", fake=True, max_steps=4)
+    assert Settings.from_env({}) == Settings()
+    with pytest.raises(ValueError):
+        Settings.from_env({"TASKS_AGENT_MAX_STEPS": "0"})
+
+
+def test_demo_board_matches_the_eval_board():
+    assert [t["title"] for t in demo_backend().snapshot().values()][:2] == ["Fix login bug", "Write release notes"]
+
+
+def test_cli_single_request_with_trace(monkeypatch):
+    monkeypatch.delenv("TASKS_AGENT_LLM", raising=False)
+    out = io.StringIO()
+    assert main(["--fake", "--trace", "close", "the", "login", "bug"], out=out) == 0
+    text = out.getvalue()
+    assert '-> list_tasks({})' in text
+    assert '-> move_task({"task_id": 1, "status": "DONE"})' in text
+    assert text.rstrip().endswith("Closed #1 Fix login bug.")
+
+
+def test_cli_prompt_loop_keeps_the_board_between_requests(monkeypatch):
+    monkeypatch.delenv("TASKS_AGENT_LLM", raising=False)
+    out = io.StringIO()
+    main(["--fake"], stdin=io.StringIO("close task 1\nwhat is task 1?\n\n"), out=out)
+    lines = out.getvalue().splitlines()
+    assert lines[1] == "Closed #1 Fix login bug."
+    assert lines[2].startswith("#1 Fix login bug (DONE")

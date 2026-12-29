@@ -1,0 +1,11 @@
+{
+  "today": "2026-12-29",
+  "tasks": [
+    {"title": "Fix login bug", "priority": "HIGH", "due": "2026-12-28"},
+    {"title": "Write release notes", "due": "2027-01-04"},
+    {"title": "Upgrade Spring Boot", "status": "IN_PROGRESS", "priority": "LOW"},
+    {"title": "Archive old sprint", "status": "DONE", "due": "2026-12-01"},
+    {"title": "Fix signup bug"},
+    {"title": "Prepare Kafka orders demo", "status": "IN_PROGRESS", "due": "2026-12-27"}
+  ]
+}
