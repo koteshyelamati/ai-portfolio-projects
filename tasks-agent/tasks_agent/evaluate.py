@@ -85,11 +85,7 @@ def load_cases(path: Path) -> list[dict[str, Any]]:
 
 def seed(board: dict[str, Any]) -> FakeTasksBackend:
     today = date.fromisoformat(board["today"])
-    backend = FakeTasksBackend(today=lambda: today)
-    for task in board["tasks"]:
-        backend.add(task["title"], status=task.get("status", "TODO"), priority=task.get("priority", "MEDIUM"),
-                    due=task.get("due"), description=task.get("description"))
-    return backend
+    return FakeTasksBackend.seeded(board["tasks"], today=lambda: today)
 
 
 def args_match(expected: dict[str, Any], actual: dict[str, Any], name: str = "") -> bool:

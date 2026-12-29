@@ -71,6 +71,15 @@ class FakeTasksBackend:
         self._next_id += 1
         return task.id
 
+    @classmethod
+    def seeded(cls, tasks: list[dict[str, Any]], today: Callable[[], date] = date.today) -> "FakeTasksBackend":
+        """A board from ``[{"title": ..., "status"?, "priority"?, "due"?, "description"?}]``."""
+        backend = cls(today=today)
+        for task in tasks:
+            backend.add(task["title"], status=task.get("status", "TODO"), priority=task.get("priority", "MEDIUM"),
+                        due=task.get("due"), description=task.get("description"))
+        return backend
+
     def snapshot(self) -> dict[int, dict[str, Any]]:
         """The board as plain dicts keyed by id, for assertions on end state."""
         return {task_id: self._render(task) for task_id, task in sorted(self.tasks.items())}
