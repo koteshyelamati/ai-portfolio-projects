@@ -1,0 +1,24 @@
+{"id": "list-all", "request": "show my tasks", "calls": [{"name": "list_tasks", "args": {}}], "reply_contains": ["6 tasks"]}
+{"id": "list-overdue", "request": "what's overdue?", "calls": [{"name": "list_tasks", "args": {"overdue": true}}], "reply_contains": ["#1", "#6"]}
+{"id": "list-in-progress", "request": "what am I working on?", "calls": [{"name": "list_tasks", "args": {"status": "IN_PROGRESS"}}], "unchanged": true}
+{"id": "list-done", "request": "which tasks are done?", "calls": [{"name": "list_tasks", "args": {"status": "DONE"}}], "reply_contains": ["#4"]}
+{"id": "get-by-id", "request": "what is task 2?", "calls": [{"name": "get_task", "args": {"task_id": 2}}], "reply_contains": ["Write release notes"]}
+{"id": "close-by-id", "request": "close task 1", "calls": [{"name": "move_task", "args": {"task_id": 1, "status": "DONE"}}], "state": {"1": {"status": "DONE"}}}
+{"id": "close-two", "request": "close tasks 1 and 5", "calls": [{"name": "move_task", "args": {"task_id": 1, "status": "DONE"}}, {"name": "move_task", "args": {"task_id": 5, "status": "DONE"}}], "state": {"1": {"status": "DONE"}, "5": {"status": "DONE"}}}
+{"id": "close-by-title", "request": "I'm done with the login bug", "calls": [{"name": "list_tasks", "args": {}}, {"name": "move_task", "args": {"task_id": 1, "status": "DONE"}}], "state": {"1": {"status": "DONE"}}}
+{"id": "start-by-title", "request": "start the release notes", "calls": [{"name": "list_tasks", "args": {}}, {"name": "move_task", "args": {"task_id": 2, "status": "IN_PROGRESS"}}], "state": {"2": {"status": "IN_PROGRESS"}}}
+{"id": "reopen", "request": "reopen task 4", "calls": [{"name": "move_task", "args": {"task_id": 4, "status": "TODO"}}], "state": {"4": {"status": "TODO"}}}
+{"id": "move-to-done", "request": "move task 3 to done", "calls": [{"name": "move_task", "args": {"task_id": 3, "status": "DONE"}}], "state": {"3": {"status": "DONE"}}}
+{"id": "create-weekday-priority", "request": "add a task to book the venue due friday, high priority", "calls": [{"name": "create_task", "args": {"title": "Book the venue", "priority": "HIGH", "due_date": "2027-01-01"}}], "created": {"title": "Book the venue", "priority": "HIGH", "dueDate": "2027-01-01", "status": "TODO"}}
+{"id": "create-relative-days", "request": "remind me to renew the TLS certificate in 10 days", "calls": [{"name": "create_task", "args": {"title": "Renew the TLS certificate", "due_date": "2027-01-08"}}], "created": {"title": "Renew the TLS certificate", "dueDate": "2027-01-08"}}
+{"id": "create-not-delete", "request": "create a task called \"Delete old logs\"", "calls": [{"name": "create_task", "args": {"title": "Delete old logs"}}], "created": {"title": "Delete old logs"}}
+{"id": "priority-by-id", "request": "make task 3 high priority", "calls": [{"name": "update_task", "args": {"task_id": 3, "priority": "HIGH"}}], "state": {"3": {"priority": "HIGH", "status": "IN_PROGRESS"}}}
+{"id": "priority-by-title", "request": "set the priority of the Kafka demo to low", "calls": [{"name": "list_tasks", "args": {}}, {"name": "update_task", "args": {"task_id": 6, "priority": "LOW"}}], "state": {"6": {"priority": "LOW", "dueDate": "2026-12-27"}}}
+{"id": "postpone-by-title", "request": "push the release notes to next friday", "calls": [{"name": "list_tasks", "args": {}}, {"name": "update_task", "args": {"task_id": 2, "due_date": "2027-01-08"}}], "state": {"2": {"dueDate": "2027-01-08", "title": "Write release notes"}}}
+{"id": "rename", "request": "rename task 5 to Fix signup redirect bug", "calls": [{"name": "update_task", "args": {"task_id": 5, "title": "Fix signup redirect bug"}}], "state": {"5": {"title": "Fix signup redirect bug"}}}
+{"id": "clear-due-date", "request": "remove the due date from task 2", "calls": [{"name": "update_task", "args": {"task_id": 2, "clear_due_date": true}}], "state": {"2": {"dueDate": null}}}
+{"id": "delete-by-id", "request": "delete task 4", "calls": [{"name": "delete_task", "args": {"task_id": 4}}], "deleted": [4]}
+{"id": "delete-missing", "request": "delete task 42", "calls": [{"name": "delete_task", "args": {"task_id": 42}}], "reply_contains": ["does not exist"], "unchanged": true}
+{"id": "ambiguous-title", "request": "close the bug", "calls": [{"name": "list_tasks", "args": {}}], "reply_contains": ["several"], "unchanged": true}
+{"id": "unknown-title", "request": "close the deploy pipeline", "calls": [{"name": "list_tasks", "args": {}}], "reply_contains": ["couldn't find"], "unchanged": true}
+{"id": "off-topic", "request": "sing me a song", "calls": [], "unchanged": true}
