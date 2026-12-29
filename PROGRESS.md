@@ -2,8 +2,10 @@
 
 ## Active project
 
-None is in progress. **spring-kafka-orders** is complete (2026-12-28). The next run starts the
-LangChain tool-calling agent (see Next steps).
+**tasks-agent**: 🚧 day 1 of 3 done (2026-12-29). LangChain tool-calling agent (Python,
+LangGraph, FastAPI) over the springboot-angular-tasks REST API: typed client, six tools, a
+LangGraph loop, a rule-based offline chat model, an in-memory fake of the API, a 24-request
+offline eval scored in CI (24/24), `POST /chat` and a CLI. 85 tests.
 
 **spring-kafka-orders**: ✅ complete (2026-12-26 → 2026-12-28). Event-driven order service
 (Spring Boot 3.5 / Java 21): REST API with Idempotency-Key, transactional outbox → Kafka relay,
@@ -20,16 +22,60 @@ until `PIPELINE_DEPLOY_ROLE_ARN` is set (see `s3-glue-pipeline/deploy/DEPLOY.md`
 
 ## Next steps
 
-1. New project `tasks-agent`: a LangChain tool-calling agent (Python, FastAPI) over the
-   springboot-angular-tasks REST API. Day 1: typed tools generated from the API (list, create,
-   move and close tasks), a fake HTTP backend for tests, and an offline eval set of about 20
-   requests with expected tool calls, scored in CI without calling an LLM. Day 2: a
-   confirmation step before destructive actions (LangGraph interrupt), a streaming endpoint
-   and a small React chat panel. Day 3: deploy on Lambda + API Gateway next to the tasks stack.
-2. Possible spring-kafka-orders follow-ups: a DLT alarm. Its meter carries an `exception`
+1. **tasks-agent day 2:**
+   - Confirmation before `delete_task` (the tools module already exports `DESTRUCTIVE_TOOLS`):
+     a LangGraph `interrupt()` before the tool node when a call is destructive, a SQLite
+     checkpointer keyed by `thread_id`, and `POST /chat/{thread_id}/confirm` to approve or
+     reject. Eval cases: a delete is not carried out until confirmed, and a rejected delete
+     leaves the board unchanged.
+   - Streaming: `POST /chat/stream` over SSE with `tool_call`, `tool_result`, `token` and
+     `done` events. Handle chunks whose `content` is a list of blocks (see fastagentic #36 in
+     OPEN_SOURCE_IDEAS.md).
+   - A small React 19 + Vite chat panel showing the trace and the confirm/reject prompt.
+   - Run the eval once with `TASKS_AGENT_LLM=openai` if a key is ever available, and record
+     the score in the README. CI stays offline.
+2. **tasks-agent day 3:** package for Lambda + API Gateway next to the tasks stack (SAM or
+   CloudFormation, API URL from the tasks stack's output, OIDC deploy workflow skipped until a
+   role ARN is set), plus a smoke test against the fake board.
+3. Possible spring-kafka-orders follow-ups: a DLT alarm. Its meter carries an `exception`
    dimension, so the alarm needs a Metrics Insights query. Also autoscaling on consumer lag.
 
 ## Run history
+
+### 2026-12-29: tasks-agent day 1 (new project)
+- Issues: #104 (client + fake backend), #105 (tools), #106 (agent loop + offline model),
+  #107 (eval + CI), #108 (API, CLI, READMEs), #110 (progress + open-source ideas)
+- PR #109 (21 commits):
+  - **Client:** typed `httpx` client for `/api/tasks`; RFC 7807 problems become `TaskNotFound`,
+    `ValidationFailed` (field map), `Conflict`, `ApiUnavailable`.
+  - **Fake backend:** the API in memory on `httpx.MockTransport`, copying `TaskService`'s order
+    (due date nulls last, then priority, then id), `overdue`, filters, limits and problem+json.
+  - **Tools:** `list_tasks`, `get_task`, `create_task`, `update_task`, `move_task`,
+    `delete_task` as `StructuredTool`s with pydantic schemas. `update_task` reads and PUTs the
+    merged body, because the API's PUT replaces every field. Errors are returned as results.
+  - **Agent:** LangGraph `StateGraph` (model → `ToolNode` → model), recursion limit set so
+    `max_steps` = model turns, today's date in the system prompt, a tool-call trace.
+    `TASKS_AGENT_LLM=openai` uses `ChatOpenAI` (not run: no key here).
+  - **Offline model:** a rule-based `BaseChatModel` that emits `tool_calls`. Lists the board and
+    matches a title when there is no id, asks when ambiguous, resolves relative dates.
+  - **Eval:** `evals/board.json` (6 tasks, today fixed) + `evals/requests.jsonl` (24 cases).
+    Checks the call sequence (argument subset), end state (`state`/`created`/`deleted`/
+    `unchanged`) and reply text, and reports call precision/recall. Offline: 24/24, 1.00/1.00,
+    and CI fails below that.
+  - **API/CLI:** `POST /chat` (bounded message/history, user/assistant turns only), `/healthz`;
+    `python -m tasks_agent [--fake] [--trace]` with a prompt loop.
+  - **Tests:** 85 pytest, passing locally on 3.11 and 3.13; CI green on 3.11–3.13.
+  - **Caught while building:**
+    - The eval caught "remind me to renew the TLS certificate in 10 days" creating a task
+      titled "… in 10 days".
+    - The first smoke run had "remove the due date from task 2" **deleting** task 2 and
+      "what am I working on?" asking which task to start. Clearing a due date is now checked
+      before delete, and questions are never read as status moves. Both are eval cases now.
+    - The scorer treated `move_task`'s `status` like a `list_tasks` filter.
+    - The recursion limit first allowed one model turn more than `max_steps`.
+- OPEN_SOURCE_IDEAS.md: added neul-labs/fastagentic #36 (LangChain content-block chunks
+  streamed as a list repr; #69 LangGraph interrupts as a backup). Retired neul-labs/ormai #166
+  (open PR #175). Re-checked citrus #2339 (PR #2493 open for the file endpoint page).
 
 ### 2026-12-28: spring-kafka-orders day 3, AWS (project complete)
 - Issues: #96 (aws profile, MSK IAM), #97 (CloudWatch export + lag alarm), #98 (CloudFormation),
