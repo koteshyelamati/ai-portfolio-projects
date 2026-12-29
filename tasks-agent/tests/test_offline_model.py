@@ -35,6 +35,12 @@ def test_create_strips_due_and_priority_from_the_title():
     assert intent.args == {"title": "Book the venue", "priority": "HIGH", "due_date": "2027-01-01"}
 
 
+def test_create_strips_in_n_days_from_the_title():
+    # Found by the eval: the title kept "in 10 days" while the due date was set from it.
+    intent = parse_request("remind me to renew the TLS certificate in 10 days", TODAY)
+    assert intent.args == {"title": "Renew the TLS certificate", "due_date": "2027-01-08"}
+
+
 def test_create_prefers_a_quoted_title():
     intent = parse_request('create a task called "Delete old logs" for tomorrow', TODAY)
     assert intent.action == "create"  # 'delete' inside the title is not a delete request

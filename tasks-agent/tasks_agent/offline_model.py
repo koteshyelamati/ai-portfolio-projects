@@ -104,7 +104,7 @@ def _strip_date_and_priority(text: str) -> str:
     patterns = [
         r"\s*\b(?:due|by|on|for|to|until|till)\s+(?:next\s+)?(?:today|tonight|tomorrow|next week|end of (?:the )?week|"
         + "|".join(WEEKDAYS) + r"|\d{4}-\d{2}-\d{2}|in \d+ days?)\b",
-        r"\s*\b(?:today|tomorrow|next week)\b",
+        r"\s*\b(?:today|tomorrow|next week|in \d+ days?)\b",
         r"\s*,?\s*\b(?:with\s+)?(?:high|urgent|low|medium|normal)(?:[- ]priority)?\b",
         r"\s*\bpriority\b",
     ]
