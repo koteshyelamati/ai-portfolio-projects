@@ -61,6 +61,8 @@ def test_history_is_passed_through(agent):
     history = [HumanMessage("show my tasks"), AIMessage("4 tasks...")]
     result = agent.run("what is task 3?", history)
     assert [c.name for c in result.tool_calls] == ["get_task"]
+    # The assistant turn in the history is not one of this request's model turns.
+    assert result.model_turns == 2
 
 
 class LoopingModel(BaseChatModel):

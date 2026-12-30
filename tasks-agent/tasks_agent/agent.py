@@ -70,6 +70,9 @@ def _parse(content: Any) -> Any:
 
 
 def summarize(messages: list[BaseMessage]) -> tuple[list[ToolCallRecord], int]:
+    """Tool calls and model turns since the last user message; earlier history is not counted."""
+    start = max((i for i, m in enumerate(messages) if isinstance(m, HumanMessage)), default=-1) + 1
+    messages = messages[start:]
     results = {m.tool_call_id: _parse(m.content) for m in messages if isinstance(m, ToolMessage)}
     records: list[ToolCallRecord] = []
     turns = 0
