@@ -157,6 +157,8 @@ def run_case(case: dict[str, Any], board: dict[str, Any], make_model: Callable[[
     with TasksClient("http://tasks.eval", transport=backend.transport()) as client:
         agent = TasksAgent(make_model(backend.today), build_tools(client), today=backend.today)
         result = agent.run(case["request"])
+        if result.awaiting_confirmation:
+            result = agent.resume(result.thread_id, approved=True)
     actual = [{"name": c.name, "args": c.args} for c in result.tool_calls]
     matched, exact = score_calls(case["calls"], actual)
     problems = [] if exact else ["tool calls differ"]

@@ -47,7 +47,8 @@ def test_unknown_task_title(agent):
 
 
 def test_api_error_reaches_the_reply(agent):
-    assert agent.run("delete task 42").reply == "Task 42 does not exist."
+    paused = agent.run("delete task 42")
+    assert agent.resume(paused.thread_id, approved=True).reply == "Task 42 does not exist."
 
 
 def test_parallel_calls_in_one_turn(agent, backend):
