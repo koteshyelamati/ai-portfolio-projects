@@ -8,7 +8,7 @@ import threading
 import uuid
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Any, Callable, Literal
+from typing import Any, Callable, Iterator, Literal
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
@@ -155,6 +155,26 @@ def build_graph(
     return graph.compile(checkpointer=checkpointer or InMemorySaver())
 
 
+def text_of(content: Any) -> str:
+    """The text in a message's content, which is a string or a list of content blocks.
+
+    Anthropic and newer OpenAI models stream lists like ``[{"type": "text", "text": "Hi"}]``;
+    sending ``str()`` of that list to the client shows the user a Python repr. Tool-use and
+    reasoning blocks carry no reply text and are skipped.
+    """
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str):
+                parts.append(block["text"])
+        return "".join(parts)
+    return ""
+
+
 def _parse(content: Any) -> Any:
     try:
         return json.loads(content)
@@ -215,6 +235,17 @@ class TasksAgent:
         thread_id = thread_id or uuid.uuid4().hex
         return self._invoke({"messages": messages, "stopped": False}, thread_id)
 
+    def stream(
+        self, request: str, history: list[BaseMessage] | None = None, *, thread_id: str | None = None
+    ) -> Iterator[tuple[str, dict[str, Any]]]:
+        """Like run(), as ``(event, data)`` pairs; see ``tasks_agent.streaming``."""
+        from .streaming import run_events
+
+        today = self.today()
+        system = SystemMessage(SYSTEM_PROMPT.format(today=today.isoformat(), weekday=today.strftime("%A")))
+        messages: list[BaseMessage] = [system, *(history or []), HumanMessage(request)]
+        yield from run_events(self, {"messages": messages, "stopped": False}, thread_id or uuid.uuid4().hex)
+
     def pending(self, thread_id: str) -> list[PendingCall]:
         snapshot = self.graph.get_state(self._config(thread_id))
         return [PendingCall(**p) for i in snapshot.interrupts for p in i.value["pending"]]
@@ -240,7 +271,7 @@ class TasksAgent:
             reply = f"I stopped after {self.max_steps} steps without finishing; please be more specific."
             return AgentResult(reply, records, turns, stopped=True, thread_id=thread_id)
         last = out["messages"][-1]
-        reply = str(last.content) if isinstance(last, AIMessage) else ""
+        reply = text_of(last.content) if isinstance(last, AIMessage) else ""
         return AgentResult(reply=reply, tool_calls=records, model_turns=turns, thread_id=thread_id)
 
 
