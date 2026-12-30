@@ -26,6 +26,17 @@ def _print(result: AgentResult, trace: bool, out: TextIO) -> None:
     print(result.reply, file=out)
 
 
+def _settle(agent: TasksAgent, result: AgentResult, trace: bool, stdin: TextIO, out: TextIO) -> AgentResult:
+    """Print the result; if a call waits for confirmation, ask y/N on stdin and resume."""
+    while result.awaiting_confirmation:
+        _print(result, trace, out)
+        print("[y/N] ", end="", file=out, flush=True)
+        answer = stdin.readline().strip().lower()
+        result = agent.resume(result.thread_id, approved=answer in {"y", "yes"})
+    _print(result, trace, out)
+    return result
+
+
 def repl(agent: TasksAgent, trace: bool, stdin: TextIO, out: TextIO) -> None:
     history: list[BaseMessage] = []
     print("tasks-agent: ask about your board (empty line or Ctrl-D to quit)", file=out)
@@ -33,8 +44,7 @@ def repl(agent: TasksAgent, trace: bool, stdin: TextIO, out: TextIO) -> None:
         request = line.strip()
         if not request:
             break
-        result = agent.run(request, history)
-        _print(result, trace, out)
+        result = _settle(agent, agent.run(request, history), trace, stdin, out)
         history += [HumanMessage(request), AIMessage(result.reply)]
         history = history[-20:]
 
@@ -58,7 +68,7 @@ def main(argv: list[str] | None = None, stdin: TextIO = sys.stdin, out: TextIO =
     with build_client(settings) as client:
         agent = build_agent(settings, client)
         if args.request:
-            _print(agent.run(" ".join(args.request)), args.trace, out)
+            _settle(agent, agent.run(" ".join(args.request)), args.trace, stdin, out)
         else:
             repl(agent, args.trace, stdin, out)
     return 0

@@ -17,8 +17,10 @@
 {"id": "postpone-by-title", "request": "push the release notes to next friday", "calls": [{"name": "list_tasks", "args": {}}, {"name": "update_task", "args": {"task_id": 2, "due_date": "2027-01-08"}}], "state": {"2": {"dueDate": "2027-01-08", "title": "Write release notes"}}}
 {"id": "rename", "request": "rename task 5 to Fix signup redirect bug", "calls": [{"name": "update_task", "args": {"task_id": 5, "title": "Fix signup redirect bug"}}], "state": {"5": {"title": "Fix signup redirect bug"}}}
 {"id": "clear-due-date", "request": "remove the due date from task 2", "calls": [{"name": "update_task", "args": {"task_id": 2, "clear_due_date": true}}], "state": {"2": {"dueDate": null}}}
-{"id": "delete-by-id", "request": "delete task 4", "calls": [{"name": "delete_task", "args": {"task_id": 4}}], "deleted": [4]}
-{"id": "delete-missing", "request": "delete task 42", "calls": [{"name": "delete_task", "args": {"task_id": 42}}], "reply_contains": ["does not exist"], "unchanged": true}
+{"id": "delete-by-id", "request": "delete task 4", "calls": [{"name": "delete_task", "args": {"task_id": 4}}], "deleted": [4], "confirm": true}
+{"id": "delete-missing", "request": "delete task 42", "calls": [{"name": "delete_task", "args": {"task_id": 42}}], "reply_contains": ["does not exist"], "unchanged": true, "confirm": true}
+{"id": "delete-rejected", "request": "delete task 4", "confirm": false, "calls": [{"name": "delete_task", "args": {"task_id": 4}}], "reply_contains": ["did not delete task 4"], "unchanged": true}
+{"id": "delete-by-title", "request": "remove the archive old sprint task", "confirm": true, "calls": [{"name": "list_tasks", "args": {}}, {"name": "delete_task", "args": {"task_id": 4}}], "deleted": [4]}
 {"id": "ambiguous-title", "request": "close the bug", "calls": [{"name": "list_tasks", "args": {}}], "reply_contains": ["several"], "unchanged": true}
 {"id": "unknown-title", "request": "close the deploy pipeline", "calls": [{"name": "list_tasks", "args": {}}], "reply_contains": ["couldn't find"], "unchanged": true}
 {"id": "off-topic", "request": "sing me a song", "calls": [], "unchanged": true}

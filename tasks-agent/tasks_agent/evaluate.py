@@ -2,7 +2,12 @@
 
 A case passes when the tool calls match (same names in the same order, and each expected
 argument present with the expected value; extra arguments are allowed), the board ends in
-the expected state, and the reply mentions what it should. Precision and recall are over
+the expected state, and the reply mentions what it should.
+
+Deletes pause for confirmation. A case that expects one says ``"confirm": true`` (approve) or
+``false`` (reject), and the runner resumes with that answer. A pause the case does not expect
+is a problem, and the runner approves it anyway so the state checks see what the model would
+have done; a case with ``confirm`` that never pauses is a problem too. Precision and recall are over
 individual calls, so a run that does the right thing plus an extra write still loses points.
 
     python -m tasks_agent.evaluate                       # offline model, report only
@@ -40,6 +45,7 @@ class CaseResult:
     matched_calls: int
     problems: list[str] = field(default_factory=list)
     reply: str = ""
+    paused: bool = False  # the run stopped for a confirmation
 
 
 @dataclass
@@ -157,16 +163,27 @@ def run_case(case: dict[str, Any], board: dict[str, Any], make_model: Callable[[
     with TasksClient("http://tasks.eval", transport=backend.transport()) as client:
         agent = TasksAgent(make_model(backend.today), build_tools(client), today=backend.today)
         result = agent.run(case["request"])
+        paused = result.awaiting_confirmation
+        problems: list[str] = []
+        while result.awaiting_confirmation:
+            if "confirm" not in case:
+                problems.append("paused for confirmation but the case expects none")
+            result = agent.resume(result.thread_id, approved=case.get("confirm", True))
+    if "confirm" in case and not paused:
+        problems.append("expected a confirmation step before the delete")
     actual = [{"name": c.name, "args": c.args} for c in result.tool_calls]
     matched, exact = score_calls(case["calls"], actual)
-    problems = [] if exact else ["tool calls differ"]
+    if not exact:
+        problems.insert(0, "tool calls differ")
     problems += check_state(case, before, backend.snapshot())
     for needle in case.get("reply_contains", []):
         if needle.lower() not in result.reply.lower():
             problems.append(f"reply lacks {needle!r}")
     if result.stopped:
         problems.append("hit the step limit")
-    return CaseResult(case["id"], case["request"], not problems, case["calls"], actual, matched, problems, result.reply)
+    return CaseResult(
+        case["id"], case["request"], not problems, case["calls"], actual, matched, problems, result.reply, paused
+    )
 
 
 def evaluate(

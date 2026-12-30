@@ -14,6 +14,9 @@ def test_eval_set_is_well_formed():
     for case in cases:
         assert case["request"].strip()
         assert all(call["name"] in tools for call in case["calls"])
+        # Every case that deletes says whether the user approves.
+        if any(call["name"] == "delete_task" for call in case["calls"]):
+            assert isinstance(case.get("confirm"), bool), case["id"]
 
 
 def test_offline_model_passes_every_case():
@@ -76,10 +79,41 @@ def test_a_bad_model_scores_badly_and_state_checks_catch_it(tmp_path):
     assert "task 1 missing" in close.problems
     assert "board changed but the case expects no writes" in listing.problems
     assert "task 1 was deleted unexpectedly" in listing.problems
+    # The delete paused, and the cases did not expect it; the runner approved to see the damage.
+    assert all(c.paused and "paused for confirmation but the case expects none" in c.problems for c in report.cases)
+
+
+class NoDeleteModel(BaseChatModel):
+    """Answers without calling any tool."""
+
+    @property
+    def _llm_type(self) -> str:
+        return "no-delete"
+
+    def bind_tools(self, tools, **kwargs):
+        return self
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        return ChatResult(generations=[ChatGeneration(message=AIMessage("Deleted it."))])
+
+
+def test_a_case_expecting_confirmation_fails_when_none_happens(tmp_path):
+    cases = tmp_path / "cases.jsonl"
+    cases.write_text(json.dumps({"id": "del", "request": "delete task 4", "confirm": True,
+                                 "calls": [{"name": "delete_task", "args": {"task_id": 4}}], "deleted": [4]}))
+    (case,) = evaluate(cases, EVAL_DIR / "board.json", make_model=lambda today: NoDeleteModel()).cases
+    assert not case.passed and not case.paused
+    assert "expected a confirmation step before the delete" in case.problems
+
+
+def test_rejected_delete_case_scores_the_rejected_call():
+    (case,) = [c for c in evaluate().cases if c.id == "delete-rejected"]
+    assert case.passed and case.paused
+    assert case.actual_calls == [{"name": "delete_task", "args": {"task_id": 4}}]
 
 
 def test_cli_thresholds(capsys):
     assert main(["--min-pass-rate", "1.0", "--min-precision", "1.0", "--min-recall", "1.0"]) == 0
-    assert "24/24 cases passed" in capsys.readouterr().out
+    assert "26/26 cases passed" in capsys.readouterr().out
     assert main(["--json"]) == 0
     assert json.loads(capsys.readouterr().out)["pass_rate"] == 1.0

@@ -47,7 +47,8 @@ def test_unknown_task_title(agent):
 
 
 def test_api_error_reaches_the_reply(agent):
-    assert agent.run("delete task 42").reply == "Task 42 does not exist."
+    paused = agent.run("delete task 42")
+    assert agent.resume(paused.thread_id, approved=True).reply == "Task 42 does not exist."
 
 
 def test_parallel_calls_in_one_turn(agent, backend):
@@ -61,6 +62,8 @@ def test_history_is_passed_through(agent):
     history = [HumanMessage("show my tasks"), AIMessage("4 tasks...")]
     result = agent.run("what is task 3?", history)
     assert [c.name for c in result.tool_calls] == ["get_task"]
+    # The assistant turn in the history is not one of this request's model turns.
+    assert result.model_turns == 2
 
 
 class LoopingModel(BaseChatModel):

@@ -4,15 +4,22 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Mapping
 
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.checkpoint.sqlite import SqliteSaver
+
 from .agent import DEFAULT_MAX_STEPS, TasksAgent, build_model
 from .client import TasksClient
 from .fake_backend import FakeTasksBackend
-from .tools import build_tools
+from .tools import DESTRUCTIVE_TOOLS, build_tools
+
+_FALSE = {"0", "false", "no", "off"}
 
 DEMO_BOARD = Path(__file__).resolve().parent.parent / "evals" / "board.json"
 
@@ -23,6 +30,8 @@ class Settings:
     llm: str = "offline"
     fake: bool = False  # use an in-memory demo board instead of the API
     max_steps: int = DEFAULT_MAX_STEPS
+    confirm: bool = True  # pause before destructive tools until the user approves
+    checkpoint_db: str | None = None  # SQLite file for paused threads; in memory when unset
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "Settings":
@@ -35,6 +44,8 @@ class Settings:
             llm=env.get("TASKS_AGENT_LLM", cls.llm).lower(),
             fake=env.get("TASKS_AGENT_FAKE", "").lower() in {"1", "true", "yes"},
             max_steps=max_steps,
+            confirm=env.get("TASKS_AGENT_CONFIRM", "1").lower() not in _FALSE,
+            checkpoint_db=env.get("TASKS_AGENT_CHECKPOINT_DB") or None,
         )
 
 
@@ -49,5 +60,21 @@ def build_client(settings: Settings) -> TasksClient:
     return TasksClient(settings.api_url)
 
 
-def build_agent(settings: Settings, client: TasksClient) -> TasksAgent:
-    return TasksAgent(build_model(settings.llm), build_tools(client), max_steps=settings.max_steps)
+def build_checkpointer(settings: Settings) -> BaseCheckpointSaver:
+    """Where paused threads live. SQLite keeps them across restarts of the API."""
+    if settings.checkpoint_db is None:
+        return InMemorySaver()
+    conn = sqlite3.connect(settings.checkpoint_db, check_same_thread=False)
+    return SqliteSaver(conn)
+
+
+def build_agent(
+    settings: Settings, client: TasksClient, checkpointer: BaseCheckpointSaver | None = None
+) -> TasksAgent:
+    return TasksAgent(
+        build_model(settings.llm),
+        build_tools(client),
+        max_steps=settings.max_steps,
+        confirm=DESTRUCTIVE_TOOLS if settings.confirm else frozenset(),
+        checkpointer=checkpointer or build_checkpointer(settings),
+    )

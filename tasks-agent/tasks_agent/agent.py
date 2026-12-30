@@ -4,18 +4,24 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+import uuid
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Any, Callable
+from typing import Any, Callable, Iterator, Literal
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, START, MessagesState, StateGraph
-from langgraph.prebuilt import ToolNode, tools_condition
+from langgraph.prebuilt import ToolNode
+from langgraph.types import Command, interrupt
 
 from .offline_model import OfflineChatModel
+from .tools import DESTRUCTIVE_TOOLS
 
 DEFAULT_MAX_STEPS = 6
 
@@ -40,26 +46,133 @@ class ToolCallRecord:
 
 
 @dataclass
+class PendingCall:
+    """A destructive tool call waiting for the user to approve or reject it."""
+
+    id: str
+    name: str
+    args: dict[str, Any]
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"id": self.id, "name": self.name, "args": self.args}
+
+
+@dataclass
 class AgentResult:
     reply: str
     tool_calls: list[ToolCallRecord] = field(default_factory=list)
     model_turns: int = 0
     stopped: bool = False  # hit the step limit before the model answered
+    thread_id: str | None = None
+    pending: list[PendingCall] = field(default_factory=list)  # non-empty: resume() to continue
+
+    @property
+    def awaiting_confirmation(self) -> bool:
+        return bool(self.pending)
 
 
-def build_graph(model: BaseChatModel, tools: list[BaseTool]):
+class NothingPending(LookupError):
+    """resume() was called for a thread that is not waiting for a confirmation."""
+
+    def __init__(self, thread_id: str) -> None:
+        super().__init__(f"Thread {thread_id} has nothing waiting for confirmation")
+        self.thread_id = thread_id
+
+
+class AgentState(MessagesState):
+    stopped: bool
+
+
+def describe_call(call: PendingCall) -> str:
+    if call.name == "delete_task" and "task_id" in call.args:
+        return f"delete task {call.args['task_id']}"
+    args = ", ".join(f"{k}={v!r}" for k, v in call.args.items())
+    return f"{call.name}({args})"
+
+
+def confirmation_prompt(pending: list[PendingCall]) -> str:
+    return "Please confirm: " + "; ".join(describe_call(c) for c in pending) + ". Approve or reject?"
+
+
+def _rejection(call: dict[str, Any]) -> ToolMessage:
+    what = describe_call(PendingCall(call["id"], call["name"], dict(call["args"])))
+    body = {"error": "rejected", "message": f"Not confirmed, so I did not {what}"}
+    return ToolMessage(json.dumps(body), tool_call_id=call["id"], name=call["name"])
+
+
+def _turns_since_request(messages: list[BaseMessage]) -> int:
+    start = max((i for i, m in enumerate(messages) if isinstance(m, HumanMessage)), default=-1) + 1
+    return sum(isinstance(m, AIMessage) for m in messages[start:])
+
+
+def build_graph(
+    model: BaseChatModel,
+    tools: list[BaseTool],
+    *,
+    max_steps: int = DEFAULT_MAX_STEPS,
+    confirm: frozenset[str] = DESTRUCTIVE_TOOLS,
+    checkpointer: BaseCheckpointSaver | None = None,
+):
+    """model -> tools -> model, with a ``confirm`` stop before any call named in ``confirm``.
+
+    The confirm node calls ``interrupt()``; the graph resumes with ``Command(resume=...)``
+    carrying ``{"approved": bool}``. Approved calls run in the tool node. Rejected destructive
+    calls get a ``rejected`` result instead, and the other calls of that turn still run.
+    """
     bound = model.bind_tools(tools)
+    by_name = {tool.name: tool for tool in tools}
 
-    def call_model(state: MessagesState) -> dict[str, list[BaseMessage]]:
+    def call_model(state: AgentState) -> dict[str, Any]:
+        if _turns_since_request(state["messages"]) >= max_steps:
+            return {"stopped": True}
         return {"messages": [bound.invoke(state["messages"])]}
 
-    graph = StateGraph(MessagesState)
+    def route(state: AgentState) -> str:
+        last = state["messages"][-1]
+        if state.get("stopped") or not isinstance(last, AIMessage) or not last.tool_calls:
+            return END
+        if any(call["name"] in confirm for call in last.tool_calls):
+            return "confirm"
+        return "tools"
+
+    def confirm_calls(state: AgentState) -> Command[Literal["tools", "model"]]:
+        calls = state["messages"][-1].tool_calls
+        pending = [PendingCall(c["id"], c["name"], dict(c["args"])).as_dict() for c in calls if c["name"] in confirm]
+        decision = interrupt({"pending": pending})
+        approved = decision.get("approved") if isinstance(decision, dict) else decision
+        if approved is True:
+            return Command(goto="tools")
+        results = [_rejection(c) if c["name"] in confirm else by_name[c["name"]].invoke(c) for c in calls]
+        return Command(goto="model", update={"messages": results})
+
+    graph = StateGraph(AgentState)
     graph.add_node("model", call_model)
+    graph.add_node("confirm", confirm_calls)
     graph.add_node("tools", ToolNode(tools))
     graph.add_edge(START, "model")
-    graph.add_conditional_edges("model", tools_condition, {"tools": "tools", END: END})
+    graph.add_conditional_edges("model", route, ["tools", "confirm", END])
     graph.add_edge("tools", "model")
-    return graph.compile()
+    return graph.compile(checkpointer=checkpointer or InMemorySaver())
+
+
+def text_of(content: Any) -> str:
+    """The text in a message's content, which is a string or a list of content blocks.
+
+    Anthropic and newer OpenAI models stream lists like ``[{"type": "text", "text": "Hi"}]``;
+    sending ``str()`` of that list to the client shows the user a Python repr. Tool-use and
+    reasoning blocks carry no reply text and are skipped.
+    """
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str):
+                parts.append(block["text"])
+        return "".join(parts)
+    return ""
 
 
 def _parse(content: Any) -> Any:
@@ -70,6 +183,9 @@ def _parse(content: Any) -> Any:
 
 
 def summarize(messages: list[BaseMessage]) -> tuple[list[ToolCallRecord], int]:
+    """Tool calls and model turns since the last user message; earlier history is not counted."""
+    start = max((i for i, m in enumerate(messages) if isinstance(m, HumanMessage)), default=-1) + 1
+    messages = messages[start:]
     results = {m.tool_call_id: _parse(m.content) for m in messages if isinstance(m, ToolMessage)}
     records: list[ToolCallRecord] = []
     turns = 0
@@ -77,11 +193,16 @@ def summarize(messages: list[BaseMessage]) -> tuple[list[ToolCallRecord], int]:
         if isinstance(message, AIMessage):
             turns += 1
             for call in message.tool_calls:
-                records.append(ToolCallRecord(call["name"], dict(call["args"]), results.get(call["id"])))
+                if call["id"] in results:  # a call still waiting for confirmation has no result yet
+                    records.append(ToolCallRecord(call["name"], dict(call["args"]), results[call["id"]]))
     return records, turns
 
 
 class TasksAgent:
+    """Runs one request per thread. A run that reaches a destructive call pauses and returns
+    ``pending``; ``resume(thread_id, approved)`` finishes it. Finished threads are dropped
+    from the checkpointer, so only paused ones are kept."""
+
     def __init__(
         self,
         model: BaseChatModel,
@@ -89,28 +210,69 @@ class TasksAgent:
         *,
         today: Callable[[], date] = date.today,
         max_steps: int = DEFAULT_MAX_STEPS,
+        confirm: frozenset[str] = DESTRUCTIVE_TOOLS,
+        checkpointer: BaseCheckpointSaver | None = None,
     ) -> None:
-        self.graph = build_graph(model, tools)
+        self.checkpointer = checkpointer or InMemorySaver()
+        self.graph = build_graph(
+            model, tools, max_steps=max_steps, confirm=confirm, checkpointer=self.checkpointer
+        )
         self.today = today
         self.max_steps = max_steps
+        # Two confirms for the same thread must not both run the call; one lock is enough here.
+        self._resume_lock = threading.Lock()
 
-    def run(self, request: str, history: list[BaseMessage] | None = None) -> AgentResult:
+    def _config(self, thread_id: str) -> dict[str, Any]:
+        # The model node enforces max_steps; the recursion limit is only a backstop.
+        return {"configurable": {"thread_id": thread_id}, "recursion_limit": self.max_steps * 4 + 4}
+
+    def run(
+        self, request: str, history: list[BaseMessage] | None = None, *, thread_id: str | None = None
+    ) -> AgentResult:
         today = self.today()
         system = SystemMessage(SYSTEM_PROMPT.format(today=today.isoformat(), weekday=today.strftime("%A")))
         messages: list[BaseMessage] = [system, *(history or []), HumanMessage(request)]
-        # Model and tool turns are graph steps: this allows max_steps model turns.
-        config = {"recursion_limit": self.max_steps * 2 - 1}
+        thread_id = thread_id or uuid.uuid4().hex
+        return self._invoke({"messages": messages, "stopped": False}, thread_id)
+
+    def stream(
+        self, request: str, history: list[BaseMessage] | None = None, *, thread_id: str | None = None
+    ) -> Iterator[tuple[str, dict[str, Any]]]:
+        """Like run(), as ``(event, data)`` pairs; see ``tasks_agent.streaming``."""
+        from .streaming import run_events
+
+        today = self.today()
+        system = SystemMessage(SYSTEM_PROMPT.format(today=today.isoformat(), weekday=today.strftime("%A")))
+        messages: list[BaseMessage] = [system, *(history or []), HumanMessage(request)]
+        yield from run_events(self, {"messages": messages, "stopped": False}, thread_id or uuid.uuid4().hex)
+
+    def pending(self, thread_id: str) -> list[PendingCall]:
+        snapshot = self.graph.get_state(self._config(thread_id))
+        return [PendingCall(**p) for i in snapshot.interrupts for p in i.value["pending"]]
+
+    def resume(self, thread_id: str, approved: bool) -> AgentResult:
+        with self._resume_lock:
+            if not self.pending(thread_id):
+                raise NothingPending(thread_id)
+            return self._invoke(Command(resume={"approved": approved}), thread_id)
+
+    def _invoke(self, payload: Any, thread_id: str) -> AgentResult:
         try:
-            final = self.graph.invoke({"messages": messages}, config)["messages"]
+            out = self.graph.invoke(payload, self._config(thread_id))
         except GraphRecursionError:
-            return AgentResult(
-                reply=f"I stopped after {self.max_steps} steps without finishing; please be more specific.",
-                stopped=True,
-            )
-        records, turns = summarize(final)
-        last = final[-1]
-        reply = str(last.content) if isinstance(last, AIMessage) else ""
-        return AgentResult(reply=reply, tool_calls=records, model_turns=turns)
+            out = {"stopped": True, "messages": []}
+        interrupts = out.get("__interrupt__") or []
+        records, turns = summarize(out["messages"])
+        if interrupts:
+            pending = [PendingCall(**p) for i in interrupts for p in i.value["pending"]]
+            return AgentResult(confirmation_prompt(pending), records, turns, thread_id=thread_id, pending=pending)
+        self.checkpointer.delete_thread(thread_id)
+        if out.get("stopped"):
+            reply = f"I stopped after {self.max_steps} steps without finishing; please be more specific."
+            return AgentResult(reply, records, turns, stopped=True, thread_id=thread_id)
+        last = out["messages"][-1]
+        reply = text_of(last.content) if isinstance(last, AIMessage) else ""
+        return AgentResult(reply=reply, tool_calls=records, model_turns=turns, thread_id=thread_id)
 
 
 def build_model(provider: str | None = None, today: Callable[[], date] = date.today) -> BaseChatModel:
