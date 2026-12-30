@@ -65,6 +65,10 @@ until `PIPELINE_DEPLOY_ROLE_ARN` is set (see `s3-glue-pipeline/deploy/DEPLOY.md`
     composer. A `tasks-agent-web` CI workflow. Checked in a browser against the fake board
     (screenshot in `web/docs/`).
   - **Tests:** 130 pytest (from 85) and 30 Vitest.
+  - **CI:** the `tasks-agent` and `tasks-agent-web` runs for the PR sat in the queue for over an
+    hour with no hosted runner assigned. The PR was merged after the same steps passed on a fresh
+    clone of the PR head (pytest, the eval at 26/26, and npm ci, lint, typecheck, test and
+    build). Check that the `main` runs went green.
   - **Caught while building:**
     - Model turns counted the history's assistant messages.
     - Two concurrent confirms both ran the delete; `resume` is now serialized and a test
