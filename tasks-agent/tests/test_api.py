@@ -55,3 +55,47 @@ def test_app_builds_from_settings_with_the_fake_board():
     with TestClient(create_app(Settings(fake=True))) as test_client:
         body = test_client.post("/chat", json={"message": "show my tasks"}).json()
     assert body["reply"].startswith("6 tasks")
+
+
+def test_delete_waits_for_confirm_then_runs(http, backend):
+    paused = http.post("/chat", json={"message": "delete task 4"}).json()
+    assert paused["pending"] == [{"id": paused["pending"][0]["id"], "name": "delete_task", "args": {"task_id": 4}}]
+    assert paused["reply"].startswith("Please confirm: delete task 4")
+    assert 4 in backend.snapshot()
+
+    done = http.post(f"/chat/{paused['thread_id']}/confirm", json={"approved": True})
+    assert done.status_code == 200
+    assert done.json()["reply"] == "Deleted task #4." and done.json()["pending"] == []
+    assert 4 not in backend.snapshot()
+
+
+def test_rejected_confirm_keeps_the_task(http, backend):
+    paused = http.post("/chat", json={"message": "delete task 4"}).json()
+    done = http.post(f"/chat/{paused['thread_id']}/confirm", json={"approved": False}).json()
+    assert done["reply"] == "Not confirmed, so I did not delete task 4."
+    assert 4 in backend.snapshot()
+
+
+def test_confirm_without_a_pending_call_is_404(http):
+    finished = http.post("/chat", json={"message": "show my tasks"}).json()
+    assert http.post(f"/chat/{finished['thread_id']}/confirm", json={"approved": True}).status_code == 404
+    assert http.post("/chat/unknown/confirm", json={"approved": True}).status_code == 404
+
+
+@pytest.mark.parametrize("thread_id", ["a" * 65, "bad.id", "x y"])
+def test_confirm_rejects_odd_thread_ids(http, thread_id):
+    assert http.post(f"/chat/{thread_id}/confirm", json={"approved": True}).status_code == 422
+
+
+def test_confirm_needs_a_boolean(http):
+    paused = http.post("/chat", json={"message": "delete task 4"}).json()
+    assert http.post(f"/chat/{paused['thread_id']}/confirm", json={}).status_code == 422
+
+
+def test_a_paused_delete_survives_an_api_restart(tmp_path):
+    settings = Settings(fake=True, checkpoint_db=str(tmp_path / "threads.sqlite"))
+    with TestClient(create_app(settings)) as first:
+        paused = first.post("/chat", json={"message": "delete task 4"}).json()
+    with TestClient(create_app(settings)) as second:
+        done = second.post(f"/chat/{paused['thread_id']}/confirm", json={"approved": True}).json()
+    assert done["reply"] == "Deleted task #4."
