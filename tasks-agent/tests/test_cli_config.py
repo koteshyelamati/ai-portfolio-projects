@@ -3,7 +3,10 @@ import io
 import pytest
 
 from tasks_agent.cli import main
-from tasks_agent.config import Settings, demo_backend
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.checkpoint.sqlite import SqliteSaver
+
+from tasks_agent.config import Settings, build_checkpointer, demo_backend
 
 
 def test_settings_from_env():
@@ -13,6 +16,20 @@ def test_settings_from_env():
     assert Settings.from_env({}) == Settings()
     with pytest.raises(ValueError):
         Settings.from_env({"TASKS_AGENT_MAX_STEPS": "0"})
+
+
+def test_confirmation_settings():
+    assert Settings.from_env({}).confirm is True
+    assert Settings.from_env({"TASKS_AGENT_CONFIRM": "off"}).confirm is False
+    assert Settings.from_env({"TASKS_AGENT_CHECKPOINT_DB": "/tmp/t.sqlite"}).checkpoint_db == "/tmp/t.sqlite"
+    assert Settings.from_env({"TASKS_AGENT_CHECKPOINT_DB": ""}).checkpoint_db is None
+
+
+def test_build_checkpointer(tmp_path):
+    assert isinstance(build_checkpointer(Settings()), InMemorySaver)
+    saver = build_checkpointer(Settings(checkpoint_db=str(tmp_path / "threads.sqlite")))
+    assert isinstance(saver, SqliteSaver)
+    saver.conn.close()
 
 
 def test_demo_board_matches_the_eval_board():
