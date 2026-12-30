@@ -8,6 +8,8 @@ Events, in the order a run produces them:
 - ``confirm_required``: ``{"thread_id", "reply", "pending"}``, the run paused before a delete;
   approve or reject with ``POST /chat/{thread_id}/confirm``. It is the last event of that run.
 - ``done``: ``{"thread_id", "reply", "stopped"}``, the run finished
+
+``api.py`` adds ``error``: ``{"message"}`` when the run fails after the stream has started.
 """
 
 from __future__ import annotations
