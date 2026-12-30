@@ -2,10 +2,10 @@ import io
 
 import pytest
 
-from tasks_agent.cli import main
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.checkpoint.sqlite import SqliteSaver
 
+from tasks_agent.cli import main
 from tasks_agent.config import Settings, build_checkpointer, demo_backend
 
 
@@ -53,3 +53,21 @@ def test_cli_prompt_loop_keeps_the_board_between_requests(monkeypatch):
     lines = out.getvalue().splitlines()
     assert lines[1] == "Closed #1 Fix login bug."
     assert lines[2].startswith("#1 Fix login bug (DONE")
+
+
+@pytest.mark.parametrize(("answer", "reply"), [("y", "Deleted task #4."), ("", "Not confirmed, so I did not delete task 4.")])
+def test_cli_asks_before_deleting(monkeypatch, answer, reply):
+    monkeypatch.delenv("TASKS_AGENT_LLM", raising=False)
+    out = io.StringIO()
+    main(["--fake", "delete", "task", "4"], stdin=io.StringIO(answer + "\n"), out=out)
+    text = out.getvalue()
+    assert "Please confirm: delete task 4. Approve or reject?\n[y/N] " in text
+    assert text.rstrip().endswith(reply)
+
+
+def test_cli_prompt_loop_confirms_inline(monkeypatch):
+    monkeypatch.delenv("TASKS_AGENT_LLM", raising=False)
+    out = io.StringIO()
+    main(["--fake"], stdin=io.StringIO("delete task 4\nyes\nwhat is task 4?\n\n"), out=out)
+    assert "Deleted task #4." in out.getvalue()
+    assert out.getvalue().rstrip().endswith("Task 4 does not exist.")
