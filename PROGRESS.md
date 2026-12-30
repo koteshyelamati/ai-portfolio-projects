@@ -2,10 +2,12 @@
 
 ## Active project
 
-**tasks-agent**: 🚧 day 1 of 3 done (2026-12-29). LangChain tool-calling agent (Python,
-LangGraph, FastAPI) over the springboot-angular-tasks REST API: typed client, six tools, a
-LangGraph loop, a rule-based offline chat model, an in-memory fake of the API, a 24-request
-offline eval scored in CI (24/24), `POST /chat` and a CLI. 85 tests.
+**tasks-agent**: 🚧 day 2 of 3 done (2026-12-30). LangChain tool-calling agent (Python,
+LangGraph, FastAPI, React) over the springboot-angular-tasks REST API: typed client, six tools,
+a LangGraph loop with a confirm step before deletes (`interrupt()` + checkpointer, SQLite
+optional), `POST /chat`, `/chat/stream` (SSE), `/chat/{thread_id}/confirm`, a CLI, a React 19
+chat panel, a rule-based offline chat model, an in-memory fake of the API, and a 26-request
+offline eval scored in CI (26/26). 130 pytest + 30 Vitest tests.
 
 **spring-kafka-orders**: ✅ complete (2026-12-26 → 2026-12-28). Event-driven order service
 (Spring Boot 3.5 / Java 21): REST API with Idempotency-Key, transactional outbox → Kafka relay,
@@ -22,25 +24,56 @@ until `PIPELINE_DEPLOY_ROLE_ARN` is set (see `s3-glue-pipeline/deploy/DEPLOY.md`
 
 ## Next steps
 
-1. **tasks-agent day 2:**
-   - Confirmation before `delete_task` (the tools module already exports `DESTRUCTIVE_TOOLS`):
-     a LangGraph `interrupt()` before the tool node when a call is destructive, a SQLite
-     checkpointer keyed by `thread_id`, and `POST /chat/{thread_id}/confirm` to approve or
-     reject. Eval cases: a delete is not carried out until confirmed, and a rejected delete
-     leaves the board unchanged.
-   - Streaming: `POST /chat/stream` over SSE with `tool_call`, `tool_result`, `token` and
-     `done` events. Handle chunks whose `content` is a list of blocks (see fastagentic #36 in
-     OPEN_SOURCE_IDEAS.md).
-   - A small React 19 + Vite chat panel showing the trace and the confirm/reject prompt.
-   - Run the eval once with `TASKS_AGENT_LLM=openai` if a key is ever available, and record
-     the score in the README. CI stays offline.
-2. **tasks-agent day 3:** package for Lambda + API Gateway next to the tasks stack (SAM or
+1. **tasks-agent day 3:** package for Lambda + API Gateway next to the tasks stack (SAM or
    CloudFormation, API URL from the tasks stack's output, OIDC deploy workflow skipped until a
-   role ARN is set), plus a smoke test against the fake board.
+   role ARN is set), plus a smoke test against the fake board. Things to decide:
+   - Paused threads on Lambda can't live in memory. Use the SQLite file only for local use, and
+     a DynamoDB checkpointer (`langgraph-checkpoint-aws` or a small `BaseCheckpointSaver`) with
+     a TTL on Lambda, so unconfirmed threads expire.
+   - SSE through API Gateway REST APIs is buffered, so use a Lambda function URL with
+     `RESPONSE_STREAM` (or an HTTP API and fall back to `/chat`), and serve `web/dist` from S3.
+2. **tasks-agent follow-ups:** expire paused threads in the in-memory checkpointer too (they are
+   kept until confirmed). A streaming confirm (`/chat/{thread_id}/confirm/stream`) so the
+   reply after approval streams like the first one. Run the eval once with
+   `TASKS_AGENT_LLM=openai` if a key is ever available.
 3. Possible spring-kafka-orders follow-ups: a DLT alarm. Its meter carries an `exception`
    dimension, so the alarm needs a Metrics Insights query. Also autoscaling on consumer lag.
 
 ## Run history
+
+### 2026-12-30: tasks-agent day 2 (confirm, streaming, web panel)
+- Issues: #112 (confirm before delete), #113 (eval confirmations), #114 (SSE streaming),
+  #115 (React panel), #116 (docs, progress, open-source ideas)
+- PR #117 (21 commits):
+  - **Confirm:** a `confirm` node routes any turn with a `DESTRUCTIVE_TOOLS` call to
+    `interrupt({"pending": ...})`. `TasksAgent.resume(thread_id, approved)` resumes with
+    `Command(resume=...)`. Rejected deletes get a `rejected` result, and the turn's other calls
+    still run. Each request has its own thread, and finished threads are deleted from the
+    checkpointer. `InMemorySaver` is the default; `TASKS_AGENT_CHECKPOINT_DB` switches to
+    `SqliteSaver`, and a paused delete survives an API restart. `TASKS_AGENT_CONFIRM=0` turns
+    it off. The CLI asks `[y/N]`.
+  - **API:** `/chat` returns `thread_id` + `pending`. `POST /chat/{thread_id}/confirm` (404
+    when nothing is waiting; thread ids are validated).
+  - **Streaming:** `POST /chat/stream` from `graph.stream(stream_mode=["messages", "updates"])`
+    sends `tool_call`, `tool_result`, `token`, `confirm_required`, `done`, and `error` if the
+    run fails mid-stream. `text_of()` joins content-block lists (the fastagentic #36 bug) in
+    both the stream and `run()`. The offline model streams words and `tool_call_chunks`.
+  - **Eval:** delete cases carry `confirm: true|false`. An unexpected pause, or a missing one,
+    is a problem. New cases: a rejected delete and a delete by title. 26/26, 1.00/1.00.
+  - **Web:** `tasks-agent/web` (React 19, Vite, Vitest), with an SSE reader over `fetch`, a
+    typed client, a pure reducer, a message list, a tool trace, a confirm prompt and a
+    composer. A `tasks-agent-web` CI workflow. Checked in a browser against the fake board
+    (screenshot in `web/docs/`).
+  - **Tests:** 130 pytest (from 85) and 30 Vitest.
+  - **Caught while building:**
+    - Model turns counted the history's assistant messages.
+    - Two concurrent confirms both ran the delete; `resume` is now serialized and a test
+      fires four at once.
+    - With confirmation in the graph, the recursion limit no longer meant "max model turns",
+      so the model node now enforces `max_steps` itself.
+    - The panel showed a paused delete as "running…".
+- OPEN_SOURCE_IDEAS.md: re-checked fastagentic #36 and #69 (still free; open PR #158 fixes #37
+  in the same adapter) and citrus #2339 (PR #2493 still open).
 
 ### 2026-12-29: tasks-agent day 1 (new project)
 - Issues: #104 (client + fake backend), #105 (tools), #106 (agent loop + offline model),
