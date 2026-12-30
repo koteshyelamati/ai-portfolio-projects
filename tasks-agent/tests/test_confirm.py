@@ -128,3 +128,19 @@ def test_a_paused_thread_survives_a_restart_with_sqlite(client, backend, tmp_pat
     assert restarted.resume(paused.thread_id, approved=True).reply == "Deleted task #4."
     second.close()
     assert 4 not in backend.snapshot()
+
+
+def test_two_confirms_at_once_run_the_delete_once(agent, backend):
+    from concurrent.futures import ThreadPoolExecutor
+
+    paused = agent.run("delete task 4")
+
+    def resume():
+        try:
+            return agent.resume(paused.thread_id, approved=True).reply
+        except NothingPending:
+            return "nothing pending"
+
+    with ThreadPoolExecutor(4) as pool:
+        replies = sorted(pool.map(lambda _: resume(), range(4)))
+    assert replies == ["Deleted task #4."] + ["nothing pending"] * 3

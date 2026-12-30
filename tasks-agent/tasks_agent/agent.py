@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import uuid
 from dataclasses import dataclass, field
 from datetime import date
@@ -198,6 +199,8 @@ class TasksAgent:
         )
         self.today = today
         self.max_steps = max_steps
+        # Two confirms for the same thread must not both run the call; one lock is enough here.
+        self._resume_lock = threading.Lock()
 
     def _config(self, thread_id: str) -> dict[str, Any]:
         # The model node enforces max_steps; the recursion limit is only a backstop.
@@ -217,9 +220,10 @@ class TasksAgent:
         return [PendingCall(**p) for i in snapshot.interrupts for p in i.value["pending"]]
 
     def resume(self, thread_id: str, approved: bool) -> AgentResult:
-        if not self.pending(thread_id):
-            raise NothingPending(thread_id)
-        return self._invoke(Command(resume={"approved": approved}), thread_id)
+        with self._resume_lock:
+            if not self.pending(thread_id):
+                raise NothingPending(thread_id)
+            return self._invoke(Command(resume={"approved": approved}), thread_id)
 
     def _invoke(self, payload: Any, thread_id: str) -> AgentResult:
         try:
