@@ -9,7 +9,18 @@ function isRejected(result: unknown): boolean {
   return typeof result === "object" && result !== null && (result as { error?: unknown }).error === "rejected";
 }
 
-export function ToolTrace({ steps }: { steps: ToolStep[] }) {
+interface Props {
+  steps: ToolStep[];
+  pendingIds?: ReadonlySet<string>; // calls paused for the user's approval
+}
+
+function status(step: ToolStep, pendingIds: ReadonlySet<string>) {
+  if (step.done) return <pre>{short(step.result)}</pre>;
+  if (pendingIds.has(step.id)) return <span className="awaiting">waiting for your approval</span>;
+  return <span className="running">running…</span>;
+}
+
+export function ToolTrace({ steps, pendingIds = new Set() }: Props) {
   if (!steps.length) return null;
   return (
     <details className="trace" open={steps.some((s) => !s.done)}>
@@ -22,7 +33,7 @@ export function ToolTrace({ steps }: { steps: ToolStep[] }) {
             <code>
               {step.name}({JSON.stringify(step.args)})
             </code>
-            {step.done ? <pre>{short(step.result)}</pre> : <span className="running">running…</span>}
+            {status(step, pendingIds)}
           </li>
         ))}
       </ol>

@@ -10,7 +10,7 @@ export function MessageList({ messages }: { messages: Message[] }) {
       {messages.map((m) => (
         <li key={m.id} className={`message ${m.role} ${m.status}`}>
           <span className="who">{m.role === "user" ? "You" : "Agent"}</span>
-          {m.role === "assistant" && <ToolTrace steps={m.steps} />}
+          {m.role === "assistant" && <ToolTrace steps={m.steps} pendingIds={new Set(m.pending.map((c) => c.id))} />}
           <div className="text">
             {m.text || (m.status === "streaming" ? <span className="running">thinking…</span> : null)}
           </div>
