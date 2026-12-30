@@ -52,6 +52,21 @@ def test_tool_round_events_in_order(agent):
     assert "".join(d["text"] for n, d in events if n == "token") == done["reply"]
 
 
+def test_offline_model_streams_word_by_word(agent):
+    tokens = [d["text"] for n, d in agent.stream("close task 1") if n == "token"]
+    assert tokens == ["Closed ", "#1 ", "Fix ", "login ", "bug."]
+
+
+def test_offline_tool_call_chunks_merge_into_the_same_calls(agent, backend):
+    # Streaming and invoke produce the same calls, so the trace and the board agree.
+    streamed = [d for n, d in agent.stream("close tasks 1 and 2") if n == "tool_call"]
+    assert [(c["name"], c["args"]) for c in streamed] == [
+        ("move_task", {"task_id": 1, "status": "DONE"}),
+        ("move_task", {"task_id": 2, "status": "DONE"}),
+    ]
+    assert {backend.snapshot()[i]["status"] for i in (1, 2)} == {"DONE"}
+
+
 def test_a_delete_ends_the_stream_with_confirm_required(agent, backend):
     events = list(agent.stream("delete task 4"))
     assert names(events) == ["tool_call", "confirm_required"]
