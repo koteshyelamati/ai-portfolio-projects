@@ -43,3 +43,8 @@ def resources(template):
 @pytest.fixture(scope="session")
 def distribution(resources):
     return resources["Distribution"]["Properties"]["DistributionConfig"]
+
+
+@pytest.fixture(scope="session")
+def role_template():
+    return load(DEPLOY / "github-oidc-role.yaml")
