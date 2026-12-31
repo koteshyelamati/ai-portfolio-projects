@@ -1,4 +1,4 @@
-import { ApiError, confirm, streamChat } from "./client";
+import { ApiError, confirm, streamChat, streamConfirm } from "./client";
 
 function sseResponse(text: string, status = 200): Response {
   return new Response(text, { status, headers: { "Content-Type": "text/event-stream" } });
@@ -48,6 +48,27 @@ describe("streamChat", () => {
       status: 422,
       message: "The request was not valid",
     });
+  });
+});
+
+describe("streamConfirm", () => {
+  it("posts the decision to the thread's stream endpoint and yields its events", async () => {
+    const fetchImpl = vi.fn(async () =>
+      sseResponse(
+        'event: tool_result\ndata: {"id":"d","name":"delete_task","result":{"deleted":4}}\n\n' +
+          'event: done\ndata: {"thread_id":"t/1","reply":"Deleted task #4.","stopped":false}\n\n',
+      ),
+    );
+    const events = await collect(streamConfirm("t/1", true, undefined, fetchImpl));
+    expect(events.map((e) => e.type)).toEqual(["tool_result", "done"]);
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("/chat/t%2F1/confirm/stream");
+    expect(JSON.parse(init.body as string)).toEqual({ approved: true });
+  });
+
+  it("reports a thread with nothing waiting", async () => {
+    const fetchImpl = async () => jsonResponse({ detail: "Nothing is waiting for confirmation in this thread" }, 404);
+    await expect(collect(streamConfirm("gone", false, undefined, fetchImpl))).rejects.toMatchObject({ status: 404 });
   });
 });
 
