@@ -144,3 +144,28 @@ def test_two_confirms_at_once_run_the_delete_once(agent, backend):
     with ThreadPoolExecutor(4) as pool:
         replies = sorted(pool.map(lambda _: resume(), range(4)))
     assert replies == ["Deleted task #4."] + ["nothing pending"] * 3
+
+
+def test_resume_stream_claims_the_thread_until_its_events_are_read(agent, backend):
+    paused = agent.run("delete task 4")
+    events = agent.resume_stream(paused.thread_id, approved=True)
+    with pytest.raises(NothingPending):  # a second confirm while the first is streaming
+        agent.resume(paused.thread_id, approved=True)
+    assert list(events)[-1] == ("done", {"thread_id": paused.thread_id, "reply": "Deleted task #4.", "stopped": False})
+    with pytest.raises(NothingPending):
+        agent.resume_stream(paused.thread_id, approved=True)
+
+
+def test_a_failed_resume_releases_its_claim(client, backend):
+    agent = make_agent(client)
+    paused = agent.run("delete task 4")
+    original = agent._invoke
+
+    def broken(payload, thread_id):
+        raise RuntimeError("network down")
+
+    agent._invoke = broken
+    with pytest.raises(RuntimeError):
+        agent.resume(paused.thread_id, approved=True)
+    agent._invoke = original
+    assert agent.resume(paused.thread_id, approved=True).reply == "Deleted task #4."

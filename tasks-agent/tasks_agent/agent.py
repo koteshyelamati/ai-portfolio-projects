@@ -244,8 +244,10 @@ class TasksAgent:
         )
         self.today = today
         self.max_steps = max_steps
-        # Two confirms for the same thread must not both run the call; one lock is enough here.
+        # Two confirms for the same thread must not both run the call: a resume claims the
+        # thread first, and a second one finds it claimed and gets NothingPending.
         self._resume_lock = threading.Lock()
+        self._claimed: set[str] = set()
 
     def _config(self, thread_id: str) -> dict[str, Any]:
         # The model node enforces max_steps; the recursion limit is only a backstop.
@@ -311,11 +313,37 @@ class TasksAgent:
             self._last_sweep = now
         self.expire_paused()
 
-    def resume(self, thread_id: str, approved: bool) -> AgentResult:
+    def _claim(self, thread_id: str) -> None:
         with self._resume_lock:
-            if not self.pending(thread_id):
+            if thread_id in self._claimed or not self.pending(thread_id):
                 raise NothingPending(thread_id)
+            self._claimed.add(thread_id)
+
+    def _release(self, thread_id: str) -> None:
+        with self._resume_lock:
+            self._claimed.discard(thread_id)
+
+    def resume(self, thread_id: str, approved: bool) -> AgentResult:
+        self._claim(thread_id)
+        try:
             return self._invoke(Command(resume={"approved": approved}), thread_id)
+        finally:
+            self._release(thread_id)
+
+    def resume_stream(self, thread_id: str, approved: bool) -> Iterator[tuple[str, dict[str, Any]]]:
+        """Like resume(), as events. Raises NothingPending at once, before any event, so the
+        API can still answer 404; the thread stays claimed until the events are consumed."""
+        from .streaming import run_events
+
+        self._claim(thread_id)
+
+        def events() -> Iterator[tuple[str, dict[str, Any]]]:
+            try:
+                yield from run_events(self, Command(resume={"approved": approved}), thread_id)
+            finally:
+                self._release(thread_id)
+
+        return events()
 
     def _invoke(self, payload: Any, thread_id: str) -> AgentResult:
         try:
