@@ -7,3 +7,5 @@ fastapi>=0.110
 uvicorn[standard]>=0.29
 # Optional: a real LLM when TASKS_AGENT_LLM=openai
 # langchain-openai>=0.2
+# DynamoDB checkpointer (TASKS_AGENT_CHECKPOINT_TABLE); the Lambda runtime ships boto3
+boto3>=1.34
