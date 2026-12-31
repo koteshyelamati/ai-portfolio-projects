@@ -25,17 +25,16 @@ async function failure(response: Response): Promise<ApiError> {
   return new ApiError(response.status, message);
 }
 
-/** POST /chat/stream and yield its events; unknown event names are skipped. */
-export async function* streamChat(
-  message: string,
-  history: Turn[],
-  signal?: AbortSignal,
-  fetchImpl: typeof fetch = fetch,
+async function* postEvents(
+  url: string,
+  body: unknown,
+  signal: AbortSignal | undefined,
+  fetchImpl: typeof fetch,
 ): AsyncGenerator<ChatEvent> {
-  const response = await fetchImpl("/chat/stream", {
+  const response = await fetchImpl(url, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
-    body: JSON.stringify({ message, history }),
+    body: JSON.stringify(body),
     signal,
   });
   if (!response.ok || !response.body) throw await failure(response);
@@ -45,7 +44,27 @@ export async function* streamChat(
   }
 }
 
-/** POST /chat/{thread_id}/confirm: approve or reject the paused calls. */
+/** POST /chat/stream and yield its events; unknown event names are skipped. */
+export function streamChat(
+  message: string,
+  history: Turn[],
+  signal?: AbortSignal,
+  fetchImpl: typeof fetch = fetch,
+): AsyncGenerator<ChatEvent> {
+  return postEvents("/chat/stream", { message, history }, signal, fetchImpl);
+}
+
+/** POST /chat/{thread_id}/confirm/stream: approve or reject, then stream the rest of the run. */
+export function streamConfirm(
+  threadId: string,
+  approved: boolean,
+  signal?: AbortSignal,
+  fetchImpl: typeof fetch = fetch,
+): AsyncGenerator<ChatEvent> {
+  return postEvents(`/chat/${encodeURIComponent(threadId)}/confirm/stream`, { approved }, signal, fetchImpl);
+}
+
+/** POST /chat/{thread_id}/confirm: approve or reject and get the whole reply as JSON. */
 export async function confirm(
   threadId: string,
   approved: boolean,

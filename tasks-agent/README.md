@@ -5,10 +5,12 @@ board. Ask in plain English ("close the login bug", "add a task to book the venu
 high priority", "what's overdue?") and it calls the board's REST API through typed tools,
 then answers with what it did.
 
-**Status:** 🚧 In progress. Day 2 of 3 done: deletes wait for the user's approval (LangGraph
-`interrupt()` + checkpointer), `POST /chat/stream` over server-sent events, and a React chat
-panel in [`web/`](web/). Day 1 built the client, tools, agent loop, offline eval, API and CLI.
-Next (day 3): Lambda + API Gateway next to the tasks stack.
+**Status:** ✅ Complete (2026-12-29 → 2026-12-31). Day 1 built the client, tools, agent loop,
+offline eval, API and CLI. Day 2 added approval before deletes (LangGraph `interrupt()` +
+checkpointer), `POST /chat/stream` over server-sent events and a React chat panel in
+[`web/`](web/). Day 3 packaged it for AWS: Lambda behind CloudFront with a streaming function URL,
+paused threads in DynamoDB with a TTL, a streaming confirm, and a deploy workflow with a smoke
+test (see [`deploy/DEPLOY.md`](deploy/DEPLOY.md)).
 
 ![Chat panel asking before a delete](web/docs/panel-confirm.png)
 
@@ -26,12 +28,15 @@ request ──▶ model ──tool_calls──▶ ToolNode ──JSON results─
 | `client.py` | Typed `httpx` client for `/api/tasks`. RFC 7807 problems become `TaskNotFound`, `ValidationFailed` (with the field map), `Conflict`, `ApiUnavailable` |
 | `tools.py` | Six `StructuredTool`s with pydantic schemas: `list_tasks`, `get_task`, `create_task`, `update_task`, `move_task`, `delete_task`. API errors are returned to the model as `{"error": ...}` results so it can recover or explain |
 | `agent.py` | LangGraph `StateGraph` (model → `ToolNode` → model, with a `confirm` node before destructive calls), a checkpointer per thread, a step limit, a system prompt carrying today's date, and a trace of every tool call. `TASKS_AGENT_LLM=openai` uses `ChatOpenAI` |
+| `dynamo_checkpoint.py` | A LangGraph `BaseCheckpointSaver` on DynamoDB with a TTL attribute, so a delete paused on one Lambda instance can be confirmed on another |
 | `streaming.py` | The same run as `token` / `tool_call` / `tool_result` / `confirm_required` / `done` events, and their SSE encoding |
 | `offline_model.py` | A rule-based `BaseChatModel` that emits real `tool_calls`, so tests, the eval and the demo run with no API key (see below) |
 | `fake_backend.py` | The tasks API in memory on `httpx.MockTransport`: same urgency order, `overdue` flag, filters, limits and problem+json errors as the Spring service |
 | `evaluate.py` | Scores the agent on `evals/requests.jsonl` |
 | `api.py`, `cli.py` | `POST /chat`, `/chat/stream`, `/chat/{thread_id}/confirm`, and `python -m tasks_agent` |
 | `web/` | React 19 + Vite chat panel: streamed reply, tool-call trace, approve / reject prompt |
+| `deploy/` | Lambda zip build, CloudFormation (function URL, DynamoDB, S3, CloudFront), OIDC roles, template checks |
+| `scripts/smoke_test.py` | Health, chat, stream, reject then approve a delete; run in CI and after each deploy |
 
 A few details that matter:
 
@@ -60,7 +65,14 @@ touching the board. `TasksAgent.resume(thread_id, approved)` (or
 Each request gets its own thread, and a thread is dropped from the checkpointer as soon as its
 run finishes, so only paused runs are stored. They are kept in memory by default. Set
 `TASKS_AGENT_CHECKPOINT_DB` to a file to use `SqliteSaver`, and a paused delete survives an API
-restart (there is a test for that). Resumes are serialized, so two clicks on "Approve" delete once.
+restart (there is a test for that), or `TASKS_AGENT_CHECKPOINT_TABLE` to a DynamoDB table for
+Lambda. A resume claims its thread first, so two clicks on "Approve" delete once.
+
+A pause expires after `TASKS_AGENT_PAUSE_TTL` seconds (15 minutes): an old pause can't be
+confirmed (404) and is deleted, so an Approve clicked the next morning does not delete a task
+the user has forgotten about. `run()` sweeps abandoned pauses out of the in-memory and SQLite
+savers at most once a minute; the DynamoDB saver writes an `expires_at` TTL attribute instead
+and skips expired items on read, since DynamoDB deletes them late.
 The CLI asks `[y/N]`, and anything but `y` rejects. `TASKS_AGENT_CONFIRM=0` turns the step off.
 
 ## Streaming
@@ -72,12 +84,15 @@ The CLI asks `[y/N]`, and anything but `y` rejects. `TASKS_AGENT_CONFIRM=0` turn
 | `tool_call` | `{"id", "name", "args"}` as soon as the model asks for a tool |
 | `tool_result` | `{"id", "name", "result"}` once the tool (or a rejection) answers |
 | `token` | `{"text"}`, a piece of the reply |
-| `confirm_required` | `{"thread_id", "reply", "pending"}`, the last event of a paused run; finish it with `/chat/{thread_id}/confirm` |
+| `confirm_required` | `{"thread_id", "reply", "pending"}`, the last event of a paused run; finish it with `/chat/{thread_id}/confirm/stream` (or the JSON `/confirm`) |
 | `done` | `{"thread_id", "reply", "stopped"}` |
 | `error` | `{"message"}` if the agent fails mid-stream (the status line is already sent) |
 
 Events come from `graph.stream(stream_mode=["messages", "updates"])`: `messages` for tokens,
-`updates` for tool calls, results and the interrupt. Reply text is read with `text_of()`,
+`updates` for tool calls, results and the interrupt. `POST /chat/{thread_id}/confirm/stream`
+takes `{"approved": bool}` and streams the rest of the run the same way: the paused calls'
+`tool_result`s, the reply's tokens, then `done`. It answers 404 before any event when nothing is
+waiting, so the client can tell an expired pause from a failed stream. Reply text is read with `text_of()`,
 which joins the `text` blocks when a model streams `content` as a list of content blocks
 (Anthropic and newer OpenAI models do). Sending `str()` of that list shows the user a Python repr;
 that bug is [neul-labs/fastagentic#36](https://github.com/neul-labs/fastagentic/issues/36), and a
@@ -161,7 +176,7 @@ Needs Python 3.11+.
 cd tasks-agent
 python -m venv .venv && . .venv/bin/activate
 pip install -r requirements-dev.txt
-python -m pytest                 # 130 tests, no network, no LLM
+python -m pytest                 # 159 tests, no network, no LLM, no AWS
 
 # Demo board in memory
 python -m tasks_agent --fake --trace "close the login bug"
@@ -194,7 +209,8 @@ curl -s localhost:8000/chat -H 'content-type: application/json' \
 |---|---|---|
 | `POST` | `/chat` | `{"message": "...", "history": [{"role": "user"\|"assistant", "content": "..."}]}` → `{"reply", "tool_calls": [{"name", "args", "result"}], "stopped", "thread_id", "pending": [{"id", "name", "args"}]}`. Message ≤ 2000 chars, ≤ 20 history turns |
 | `POST` | `/chat/stream` | Same body; server-sent events (see [Streaming](#streaming)) |
-| `POST` | `/chat/{thread_id}/confirm` | `{"approved": true\|false}` → the same response as `/chat`. 404 when nothing in the thread is waiting |
+| `POST` | `/chat/{thread_id}/confirm` | `{"approved": true\|false}` → the same response as `/chat`. 404 when nothing in the thread is waiting (or the pause expired) |
+| `POST` | `/chat/{thread_id}/confirm/stream` | Same body; the rest of the run as server-sent events |
 | `GET` | `/healthz` | `{"status": "ok"}` |
 
 ## Configuration
@@ -208,14 +224,30 @@ curl -s localhost:8000/chat -H 'content-type: application/json' \
 | `TASKS_AGENT_MAX_STEPS` | `6` | Most model turns per request (1–20) |
 | `TASKS_AGENT_CONFIRM` | on | `0` / `false` runs deletes without asking |
 | `TASKS_AGENT_CHECKPOINT_DB` | unset (memory) | SQLite file for paused threads, so they survive a restart |
+| `TASKS_AGENT_CHECKPOINT_TABLE` | unset | DynamoDB table (`pk`/`sk` keys, `expires_at` TTL) for paused threads; not with `_DB` |
+| `TASKS_AGENT_PAUSE_TTL` | `900` | Seconds a paused delete can still be confirmed; `0` keeps pauses forever |
+| `TASKS_AGENT_ORIGIN_SECRET` | unset | When set, every route but `/healthz` needs a matching `X-Origin-Verify` header (CloudFront sends it) |
+| `OPENAI_API_KEY_SECRET_ARN` | unset | Secrets Manager secret to read `OPENAI_API_KEY` from at start-up (Lambda) |
 
 ## Tests
 
-130 pytest tests: client and fake backend (ordering, filters, errors, network failure), tools
+159 pytest tests: client and fake backend (ordering, filters, errors, network failure), tools
 (partial updates, error results), offline model (dates, parsing, title matching), the agent loop
 (two-round lookups, ambiguity, parallel calls, step limit with a looping model), confirmation
-(approve, reject, a mixed turn, concurrent confirms, resume after a restart with SQLite),
-streaming (event order, content-block chunks, the step limit), the scorer (a careless model that
-deletes everything scores 0 and the state checks say why), the API and the CLI. The
-`tasks-agent` workflow runs them on Python 3.11–3.13 and then the eval; `tasks-agent-web` runs
-the panel's 30 Vitest tests.
+(approve, reject, a mixed turn, concurrent confirms, resume after a restart with SQLite), pause
+expiry and the sweep, the DynamoDB saver on moto (a pause on one agent instance confirmed on
+another, TTL, list order, write semantics), streaming (event order, content-block chunks, the
+step limit), the scorer (a careless model that deletes everything scores 0 and the state checks
+say why), the API (streaming confirm, origin check), the settings and the CLI. 16 more in
+`deploy/tests` check the templates against the code. The `tasks-agent` workflow runs pytest on
+Python 3.11–3.13, the eval, the smoke test against uvicorn (with and without the origin check)
+and against the built Lambda package; `tasks-agent-web` runs the panel's 33 Vitest tests; and
+`tasks-agent-deploy` runs cfn-lint and the template checks.
+
+## Deploying
+
+`deploy/` puts the agent on AWS next to the springboot-angular-tasks stack: the same FastAPI app
+on Lambda through the Lambda Web Adapter, a function URL in `RESPONSE_STREAM` mode so events are
+not buffered, paused threads in DynamoDB, and the panel on S3, all behind one CloudFront
+distribution. The `tasks-agent-deploy` workflow deploys `main` once `TASKS_AGENT_DEPLOY_ROLE_ARN`
+is set. Setup, design notes and limits are in [`deploy/DEPLOY.md`](deploy/DEPLOY.md).

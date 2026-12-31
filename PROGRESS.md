@@ -2,12 +2,18 @@
 
 ## Active project
 
-**tasks-agent**: 🚧 day 2 of 3 done (2026-12-30). LangChain tool-calling agent (Python,
-LangGraph, FastAPI, React) over the springboot-angular-tasks REST API: typed client, six tools,
-a LangGraph loop with a confirm step before deletes (`interrupt()` + checkpointer, SQLite
-optional), `POST /chat`, `/chat/stream` (SSE), `/chat/{thread_id}/confirm`, a CLI, a React 19
-chat panel, a rule-based offline chat model, an in-memory fake of the API, and a 26-request
-offline eval scored in CI (26/26). 130 pytest + 30 Vitest tests.
+None. **tasks-agent** was finished on 2026-12-31, so the next run starts a new project (see Next steps).
+
+**tasks-agent**: ✅ complete (2026-12-29 → 2026-12-31). A LangChain tool-calling agent (Python,
+LangGraph, FastAPI, React) over the springboot-angular-tasks REST API:
+- a typed client, six tools and a LangGraph loop that asks before a delete (`interrupt()` + a
+  checkpointer); pauses expire after 15 min, and DynamoDB holds them on Lambda
+- `/chat`, `/chat/stream` and `/chat/{id}/confirm[/stream]` over SSE, a CLI and a React 19 panel
+- an offline rule-based model and a 26-request eval (26/26)
+- AWS: Lambda through the Lambda Web Adapter, a streaming function URL behind CloudFront with
+  an origin secret, the panel on S3, and an OIDC deploy workflow with a smoke test. The deploy
+  is skipped until `TASKS_AGENT_DEPLOY_ROLE_ARN` is set (see `tasks-agent/deploy/DEPLOY.md`).
+- 159 pytest + 16 deploy checks + 33 Vitest tests.
 
 **spring-kafka-orders**: ✅ complete (2026-12-26 → 2026-12-28). Event-driven order service
 (Spring Boot 3.5 / Java 21): REST API with Idempotency-Key, transactional outbox → Kafka relay,
@@ -24,22 +30,87 @@ until `PIPELINE_DEPLOY_ROLE_ARN` is set (see `s3-glue-pipeline/deploy/DEPLOY.md`
 
 ## Next steps
 
-1. **tasks-agent day 3:** package for Lambda + API Gateway next to the tasks stack (SAM or
-   CloudFormation, API URL from the tasks stack's output, OIDC deploy workflow skipped until a
-   role ARN is set), plus a smoke test against the fake board. Things to decide:
-   - Paused threads on Lambda can't live in memory. Use the SQLite file only for local use, and
-     a DynamoDB checkpointer (`langgraph-checkpoint-aws` or a small `BaseCheckpointSaver`) with
-     a TTL on Lambda, so unconfirmed threads expire.
-   - SSE through API Gateway REST APIs is buffered, so use a Lambda function URL with
-     `RESPONSE_STREAM` (or an HTTP API and fall back to `/chat`), and serve `web/dist` from S3.
-2. **tasks-agent follow-ups:** expire paused threads in the in-memory checkpointer too (they are
-   kept until confirmed). A streaming confirm (`/chat/{thread_id}/confirm/stream`) so the
-   reply after approval streams like the first one. Run the eval once with
-   `TASKS_AGENT_LLM=openai` if a key is ever available.
-3. Possible spring-kafka-orders follow-ups: a DLT alarm. Its meter carries an `exception`
-   dimension, so the alarm needs a Metrics Insights query. Also autoscaling on consumer lag.
+1. **Start a new project.** The five suggested projects and two follow-ups are all done. Candidates
+   that add something new to the profile:
+   - **spring-ai-support-bot** (suggested first): Spring Boot 3.5 + Spring AI with RAG over a
+     pgvector store, tool calls into the springboot-angular-tasks API, and an Angular chat UI.
+     It's the Java side of the stack, which has no LLM project yet. Use an offline
+     `ChatModel`/`EmbeddingModel` stub for tests and an eval, like tasks-agent.
+   - **bedrock-rag-serverless**: the rag-chatbot ideas on AWS: Bedrock Knowledge Bases or
+     Titan embeddings, S3 ingestion with an event-driven Lambda, OpenSearch Serverless or S3
+     Vectors, and fakes for the Bedrock clients so it runs without an account.
+2. **tasks-agent follow-ups (optional):**
+   - Make cross-instance confirms safe: a conditional write in `DynamoDBSaver` when a resume
+     claims a thread.
+   - Run the eval with `TASKS_AGENT_LLM=openai` if a key is ever available.
+   - Read the adapter layer version from its public SSM parameter instead of the template default.
+3. Possible spring-kafka-orders follow-ups:
+   - A DLT alarm. Its meter carries an `exception` dimension, so the alarm needs a Metrics
+     Insights query.
+   - Autoscaling on consumer lag.
+4. None of the deploy workflows has run against AWS yet. Each needs its role ARN variable (see each
+   project's DEPLOY.md).
 
 ## Run history
+
+### 2026-12-31: tasks-agent day 3, AWS (project complete)
+- Issues: #119 (pause expiry + DynamoDB checkpointer), #120 (streaming confirm + origin check),
+  #121 (Lambda package + CloudFormation), #122 (OIDC role, deploy workflow, smoke test),
+  #123 (docs, progress, open-source ideas)
+- PR #124 (24 commits):
+  - **Expiry:** `TASKS_AGENT_PAUSE_TTL` (900 s). A pause older than that is deleted and can't be
+    confirmed (404). `run()` and `stream()` sweep abandoned pauses from savers that don't
+    expire their own items, at most once a minute.
+  - **DynamoDB:** `DynamoDBSaver` stores one item per checkpoint (`c#ns#id`) and per write
+    (`w#ns#id#task#idx`), with an `expires_at` TTL. Reads skip expired items, and the newest
+    checkpoint is found with a reverse query. Special writes replace earlier ones and ordinary
+    writes are conditional puts. Tested on moto: a pause on one agent instance is confirmed on
+    another, plus TTL, list order and `before`/`limit`/`filter`, `delete_thread` and versions.
+  - **Confirm:** `resume_stream()` and `POST /chat/{thread_id}/confirm/stream`, which gives 404
+    before any event. Each resume claims its thread (`_claim`/`_release`) instead of holding one
+    global lock, and a failed resume releases its claim. The web panel streams the reply after
+    Approve / Reject into the same message and shows a 404 for an expired pause.
+  - **Origin check:** with `TASKS_AGENT_ORIGIN_SECRET` set, every route needs `X-Origin-Verify`
+    (`hmac.compare_digest`, 403 otherwise). `/healthz` stays open for the adapter's readiness
+    check.
+  - **Secrets:** `OPENAI_API_KEY_SECRET_ARN` → Secrets Manager → `OPENAI_API_KEY` at start-up.
+  - **Package:** `deploy/build.sh` builds a zip with pip `--platform manylinux2014_aarch64
+    --only-binary`. boto3 is left out because the runtime has it, and langchain-openai is
+    included. It comes to 25 MB zipped and 95 MB unzipped. `run.sh` execs uvicorn on
+    `$LAMBDA_TASK_ROOT`.
+  - **`deploy/template.yaml`:**
+    - Lambda python3.12 on arm64 with the LambdaAdapterLayerArm64 v30 layer
+      (`AWS_LWA_INVOKE_MODE=response_stream`)
+    - a function URL in `RESPONSE_STREAM` mode, with both the `InvokeFunctionUrl` and
+      `InvokeFunction` (`InvokedViaFunctionUrl`) permissions
+    - DynamoDB with TTL, and a private S3 bucket with a TLS-only policy
+    - CloudFront: `/chat*` and `/healthz` go to the function with the secret header,
+      CachingDisabled, no compression and AllViewerExceptHostHeader; everything else comes from
+      S3 through OAC
+    - reserved concurrency, and a Rule that requires a secret when the model is openai
+  - **`deploy/github-oidc-role.yaml`:** a zip bucket with 30-day expiry, a deploy role
+    (environment `tasks-agent-production`) and an execution role scoped to the generated names.
+  - **Smoke test:** `scripts/smoke_test.py` checks health, chat and the stream, then creates a
+    task, rejects its delete, checks the task is still there, approves the delete and expects
+    404 on a second confirm. `--expect-forbidden` checks the direct URL and `--panel` the site.
+  - **CI:**
+    - `tasks-agent` runs the smoke test against uvicorn, with and without the secret, and
+      against the x86_64 zip started with `run.sh`.
+    - The new `tasks-agent-deploy` workflow runs cfn-lint and 16 template checks. On main it
+      builds, deploys, uploads the panel, invalidates and runs the smoke tests. It is skipped
+      until `TASKS_AGENT_DEPLOY_ROLE_ARN` is set.
+  - **Tests:** 159 pytest (from 130), 16 deploy checks and 33 Vitest (from 30). The eval is still
+    26/26.
+  - **Caught while building:**
+    - The first smoke run read `get_task`'s result as `{"task": ...}`. It is the task itself.
+    - A test assumed the offline model handles "close 1 and delete 2" in one turn. It doesn't;
+      only the scripted model in `test_confirm.py` does.
+    - `run.sh` first hard-coded `/var/task`, so the package couldn't be started outside Lambda.
+      It now uses `LAMBDA_TASK_ROOT`, which is how CI runs it.
+    - cfn-lint read a `{...}` in a description as YAML.
+- OPEN_SOURCE_IDEAS.md: re-checked fastagentic #36 and #69 (still free; PR #158 for #37 now has
+  4 comments) and citrus #2339 (PR #2493 open, #2489 closed). Retired aws-lambda-web-adapter
+  #968, which already has PR #969. Repaired a duplicated sentence in the review note.
 
 ### 2026-12-30: tasks-agent day 2 (confirm, streaming, web panel)
 - Issues: #112 (confirm before delete), #113 (eval confirmations), #114 (SSE streaming),

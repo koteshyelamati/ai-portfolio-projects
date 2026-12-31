@@ -28,6 +28,38 @@ jobs:
           cache-dependency-path: tasks-agent/requirements*.txt
       - run: pip install -r requirements-dev.txt
       - run: python -m pytest -q
-      # The offline model is deterministic, so hold it to its current score (24/24).
+      # The offline model is deterministic, so hold it to its current score (26/26).
       - name: Tool-call evaluation (offline, no LLM)
         run: python -m tasks_agent.evaluate --min-pass-rate 1.0 --min-precision 1.0 --min-recall 1.0
+      - name: Smoke test against uvicorn on the demo board
+        run: |
+          TASKS_AGENT_FAKE=1 python -m uvicorn tasks_agent.api:app --port 8000 &
+          for _ in $(seq 30); do curl -sf localhost:8000/healthz >/dev/null && break; sleep 1; done
+          python scripts/smoke_test.py http://localhost:8000
+      - name: Smoke test with the origin check on
+        run: |
+          TASKS_AGENT_FAKE=1 TASKS_AGENT_ORIGIN_SECRET=ci-origin-secret-0123456789abcdef \
+            python -m uvicorn tasks_agent.api:app --port 8001 &
+          for _ in $(seq 30); do curl -sf localhost:8001/healthz >/dev/null && break; sleep 1; done
+          python scripts/smoke_test.py http://localhost:8001 --expect-forbidden
+          python scripts/smoke_test.py http://localhost:8001 --origin-secret ci-origin-secret-0123456789abcdef --read-only
+
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # Build the zip for x86_64 too and run it with this runner's Python 3.12, so a missing
+      # module or a broken run.sh fails here rather than on Lambda.
+      - name: Build and start the Lambda package
+        working-directory: tasks-agent
+        run: |
+          LAMBDA_PLATFORM=manylinux2014_x86_64 deploy/build.sh "$RUNNER_TEMP/agent.zip"
+          deploy/build.sh "$RUNNER_TEMP/agent-arm64.zip"
+          mkdir "$RUNNER_TEMP/task" && unzip -q "$RUNNER_TEMP/agent.zip" -d "$RUNNER_TEMP/task"
+          LAMBDA_TASK_ROOT="$RUNNER_TEMP/task" PORT=8000 TASKS_AGENT_FAKE=1 "$RUNNER_TEMP/task/run.sh" &
+          for _ in $(seq 30); do curl -sf localhost:8000/healthz >/dev/null && break; sleep 1; done
+          pip install httpx
+          python scripts/smoke_test.py http://localhost:8000

@@ -1,0 +1,309 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  tasks-agent on AWS: the FastAPI agent on Lambda (Lambda Web Adapter, function URL in
+  RESPONSE_STREAM mode so server-sent events are not buffered), paused threads in DynamoDB with
+  a TTL, and the React panel in a private S3 bucket. One CloudFront distribution serves both:
+  /chat* and /healthz -> function URL (with a secret header the app checks), everything else ->
+  S3. It calls the springboot-angular-tasks API at TasksApiUrl. See DEPLOY.md.
+
+Parameters:
+  TasksApiUrl:
+    Type: String
+    AllowedPattern: "^https?://[^/]+$"
+    ConstraintDescription: Base URL with no path or trailing slash
+    Description: >-
+      springboot-angular-tasks base URL, the SiteUrl output of its stack
+      (https://<id>.cloudfront.net). The agent calls <TasksApiUrl>/api/tasks.
+  CodeBucket:
+    Type: String
+    Description: Bucket holding the zip from deploy/build.sh (the ArtifactBucket output of github-oidc-role.yaml)
+  CodeKey:
+    Type: String
+    Description: Key of the zip, e.g. tasks-agent/<commit sha>.zip
+  OriginVerifySecret:
+    Type: String
+    NoEcho: true
+    MinLength: 32
+    AllowedPattern: "^[A-Za-z0-9_-]+$"
+    Description: >-
+      Shared secret CloudFront sends to the function URL in X-Origin-Verify. The app answers 403
+      without it, so the public function URL is only usable through CloudFront.
+  LlmProvider:
+    Type: String
+    Default: offline
+    AllowedValues: [offline, openai]
+    Description: offline is the rule-based model (no key, no cost); openai needs OpenAiApiKeySecretArn
+  OpenAiModel:
+    Type: String
+    Default: gpt-4o-mini
+  OpenAiApiKeySecretArn:
+    Type: String
+    Default: ""
+    Description: Secrets Manager secret with the OpenAI API key, as a plain string or JSON with an OPENAI_API_KEY field
+  PauseTtlSeconds:
+    Type: Number
+    Default: 900
+    MinValue: 60
+    MaxValue: 86400
+    Description: How long a paused delete waits for Approve / Reject; also the DynamoDB TTL of its items
+  ReservedConcurrency:
+    Type: Number
+    Default: 5
+    MinValue: 1
+    MaxValue: 100
+    Description: Most concurrent invocations, which caps the cost of a traffic spike (and of LLM calls)
+  AdapterLayerVersion:
+    Type: Number
+    Default: 30
+    Description: Version of the LambdaAdapterLayerArm64 layer (github.com/awslabs/aws-lambda-web-adapter)
+  LogRetentionDays:
+    Type: Number
+    Default: 14
+    AllowedValues: [1, 3, 5, 7, 14, 30, 60, 90]
+
+Conditions:
+  UseOpenAi: !Equals [!Ref LlmProvider, openai]
+  HasOpenAiSecret: !Not [!Equals [!Ref OpenAiApiKeySecretArn, ""]]
+
+Rules:
+  OpenAiNeedsAKey:
+    RuleCondition: !Equals [!Ref LlmProvider, openai]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref OpenAiApiKeySecretArn, ""]]
+        AssertDescription: LlmProvider=openai needs OpenAiApiKeySecretArn
+
+Resources:
+  # ---------------------------------------------------------------- paused threads
+  CheckpointTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Delete # only short-lived paused threads live here
+    UpdateReplacePolicy: Delete
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: pk, AttributeType: S}
+        - {AttributeName: sk, AttributeType: S}
+      KeySchema:
+        - {AttributeName: pk, KeyType: HASH}
+        - {AttributeName: sk, KeyType: RANGE}
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+
+  # ---------------------------------------------------------------- the agent
+  FunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${AWS::StackName}-agent
+      RetentionInDays: !Ref LogRetentionDays
+
+  FunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: agent
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt FunctionLogGroup.Arn
+              - Sid: Checkpoints
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:Query
+                  - dynamodb:DeleteItem
+                  - dynamodb:BatchWriteItem
+                Resource: !GetAtt CheckpointTable.Arn
+              - !If
+                - HasOpenAiSecret
+                - Sid: OpenAiKey
+                  Effect: Allow
+                  Action: secretsmanager:GetSecretValue
+                  Resource: !Ref OpenAiApiKeySecretArn
+                - !Ref AWS::NoValue
+
+  AgentFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub ${AWS::StackName}-agent
+      Description: tasks-agent FastAPI app behind the Lambda Web Adapter
+      Runtime: python3.12
+      Architectures: [arm64]
+      Handler: run.sh
+      Code:
+        S3Bucket: !Ref CodeBucket
+        S3Key: !Ref CodeKey
+      Role: !GetAtt FunctionRole.Arn
+      MemorySize: 1024
+      Timeout: 60 # CloudFront waits at most 60 s for the origin by default
+      ReservedConcurrentExecutions: !Ref ReservedConcurrency
+      Layers:
+        - !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:753240598075:layer:LambdaAdapterLayerArm64:${AdapterLayerVersion}
+      LoggingConfig:
+        LogGroup: !Ref FunctionLogGroup
+      Environment:
+        Variables:
+          AWS_LAMBDA_EXEC_WRAPPER: /opt/bootstrap
+          AWS_LWA_INVOKE_MODE: response_stream
+          AWS_LWA_READINESS_CHECK_PATH: /healthz
+          PORT: "8000"
+          TASKS_API_URL: !Ref TasksApiUrl
+          TASKS_AGENT_CHECKPOINT_TABLE: !Ref CheckpointTable
+          TASKS_AGENT_PAUSE_TTL: !Ref PauseTtlSeconds
+          TASKS_AGENT_ORIGIN_SECRET: !Ref OriginVerifySecret
+          TASKS_AGENT_LLM: !Ref LlmProvider
+          TASKS_AGENT_MODEL: !Ref OpenAiModel
+          OPENAI_API_KEY_SECRET_ARN: !If [UseOpenAi, !Ref OpenAiApiKeySecretArn, ""]
+
+  FunctionUrl:
+    Type: AWS::Lambda::Url
+    Properties:
+      TargetFunctionArn: !GetAtt AgentFunction.Arn
+      AuthType: NONE # the X-Origin-Verify check in the app limits it to CloudFront
+      InvokeMode: RESPONSE_STREAM
+
+  FunctionUrlPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AgentFunction
+      Action: lambda:InvokeFunctionUrl
+      Principal: "*"
+      FunctionUrlAuthType: NONE
+
+  # Function URLs created since October 2025 also need lambda:InvokeFunction, limited here to
+  # calls that come through the URL.
+  FunctionUrlInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AgentFunction
+      Action: lambda:InvokeFunction
+      Principal: "*"
+      InvokedViaFunctionUrl: true
+
+  # ---------------------------------------------------------------- the panel
+  WebBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
+
+  WebBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref WebBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: CloudFrontReadOnly
+            Effect: Allow
+            Principal: {Service: cloudfront.amazonaws.com}
+            Action: s3:GetObject
+            Resource: !Sub ${WebBucket.Arn}/*
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}
+          - Sid: TlsOnly
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource: [!GetAtt WebBucket.Arn, !Sub "${WebBucket.Arn}/*"]
+            Condition:
+              Bool: {aws:SecureTransport: "false"}
+
+  WebOriginAccessControl:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub ${AWS::StackName}-web
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: !Sub tasks-agent (${AWS::StackName})
+        HttpVersion: http2and3
+        PriceClass: PriceClass_100
+        DefaultRootObject: index.html
+        Origins:
+          - Id: web
+            DomainName: !GetAtt WebBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt WebOriginAccessControl.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ""
+          - Id: agent
+            # https://<id>.lambda-url.<region>.on.aws/ -> <id>.lambda-url.<region>.on.aws
+            DomainName: !Select [2, !Split ["/", !GetAtt FunctionUrl.FunctionUrl]]
+            CustomOriginConfig:
+              OriginProtocolPolicy: https-only
+              OriginSSLProtocols: [TLSv1.2]
+              OriginReadTimeout: 60
+            OriginCustomHeaders:
+              - HeaderName: X-Origin-Verify
+                HeaderValue: !Ref OriginVerifySecret
+        DefaultCacheBehavior:
+          TargetOriginId: web
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD]
+          Compress: true
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6 # Managed-CachingOptimized
+        CacheBehaviors:
+          - PathPattern: /chat*
+            TargetOriginId: agent
+            ViewerProtocolPolicy: https-only
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+            Compress: false # compressing would buffer the event stream
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad # Managed-CachingDisabled
+            # Forward the body and headers but not Host, which must be the function URL's own.
+            OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac # Managed-AllViewerExceptHostHeader
+          - PathPattern: /healthz
+            TargetOriginId: agent
+            ViewerProtocolPolicy: https-only
+            AllowedMethods: [GET, HEAD]
+            Compress: false
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+            OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac
+
+Outputs:
+  SiteUrl:
+    Description: The chat panel; /chat* on the same origin goes to the agent
+    Value: !Sub https://${Distribution.DomainName}
+  DistributionId:
+    Description: For cache invalidations after uploading web/dist
+    Value: !Ref Distribution
+  WebBucketName:
+    Description: Upload tasks-agent/web/dist here
+    Value: !Ref WebBucket
+  FunctionName:
+    Value: !Ref AgentFunction
+  FunctionUrl:
+    Description: Direct function URL (403 without the CloudFront header, except /healthz)
+    Value: !GetAtt FunctionUrl.FunctionUrl
+  CheckpointTableName:
+    Value: !Ref CheckpointTable

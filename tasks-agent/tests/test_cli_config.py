@@ -32,6 +32,28 @@ def test_build_checkpointer(tmp_path):
     saver.conn.close()
 
 
+def test_pause_ttl_and_dynamodb_settings():
+    assert Settings.from_env({}).pause_ttl == 900
+    assert Settings.from_env({"TASKS_AGENT_PAUSE_TTL": "60"}).pause_ttl == 60
+    assert Settings.from_env({"TASKS_AGENT_PAUSE_TTL": "0"}).pause_ttl is None
+    with pytest.raises(ValueError):
+        Settings.from_env({"TASKS_AGENT_PAUSE_TTL": "-1"})
+    assert Settings.from_env({"TASKS_AGENT_CHECKPOINT_TABLE": "t"}).checkpoint_table == "t"
+    with pytest.raises(ValueError, match="not both"):
+        Settings.from_env({"TASKS_AGENT_CHECKPOINT_TABLE": "t", "TASKS_AGENT_CHECKPOINT_DB": "x.sqlite"})
+    assert Settings.from_env({"TASKS_AGENT_ORIGIN_SECRET": "s" * 32}).origin_secret == "s" * 32
+
+
+def test_build_checkpointer_for_a_dynamodb_table(monkeypatch):
+    from tasks_agent.dynamo_checkpoint import DynamoDBSaver
+
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "eu-west-1")
+    saver = build_checkpointer(Settings(checkpoint_table="threads", pause_ttl=120))
+    assert isinstance(saver, DynamoDBSaver)
+    assert saver.table.name == "threads" and saver.ttl_seconds == 120
+    assert build_checkpointer(Settings(checkpoint_table="threads", pause_ttl=None)).ttl_seconds == 900
+
+
 def test_demo_board_matches_the_eval_board():
     assert [t["title"] for t in demo_backend().snapshot().values()][:2] == ["Fix login bug", "Write release notes"]
 
@@ -71,3 +93,42 @@ def test_cli_prompt_loop_confirms_inline(monkeypatch):
     main(["--fake"], stdin=io.StringIO("delete task 4\nyes\nwhat is task 4?\n\n"), out=out)
     assert "Deleted task #4." in out.getvalue()
     assert out.getvalue().rstrip().endswith("Task 4 does not exist.")
+
+
+@pytest.fixture
+def secrets(monkeypatch):
+    import boto3
+    from moto import mock_aws
+
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "eu-west-1")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
+    with mock_aws():
+        yield boto3.client("secretsmanager")
+
+
+def test_openai_key_is_read_from_secrets_manager(secrets):
+    from tasks_agent.config import load_openai_key
+
+    plain = secrets.create_secret(Name="plain", SecretString="sk-plain\n")["ARN"]
+    as_json = secrets.create_secret(Name="json", SecretString='{"OPENAI_API_KEY": "sk-json"}')["ARN"]
+    env = {"OPENAI_API_KEY_SECRET_ARN": plain}
+    assert load_openai_key(env) is True and env["OPENAI_API_KEY"] == "sk-plain"
+    env = {"OPENAI_API_KEY_SECRET_ARN": as_json}
+    assert load_openai_key(env) and env["OPENAI_API_KEY"] == "sk-json"
+
+
+def test_openai_key_in_the_env_wins_and_no_arn_means_nothing_to_do(secrets):
+    from tasks_agent.config import load_openai_key
+
+    env = {"OPENAI_API_KEY_SECRET_ARN": "arn:never-read", "OPENAI_API_KEY": "sk-env"}
+    assert load_openai_key(env) is False and env["OPENAI_API_KEY"] == "sk-env"
+    assert load_openai_key({}) is False
+
+
+def test_an_empty_secret_is_an_error(secrets):
+    from tasks_agent.config import load_openai_key
+
+    arn = secrets.create_secret(Name="empty", SecretString='{"other": "x"}')["ARN"]
+    with pytest.raises(RuntimeError, match="no OpenAI API key"):
+        load_openai_key({"OPENAI_API_KEY_SECRET_ARN": arn})

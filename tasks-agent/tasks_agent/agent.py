@@ -5,9 +5,10 @@ from __future__ import annotations
 import json
 import os
 import threading
+import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from typing import Any, Callable, Iterator, Literal
 
 from langchain_core.language_models import BaseChatModel
@@ -24,6 +25,8 @@ from .offline_model import OfflineChatModel
 from .tools import DESTRUCTIVE_TOOLS
 
 DEFAULT_MAX_STEPS = 6
+DEFAULT_PAUSE_TTL = 15 * 60  # seconds a paused delete waits for approval
+SWEEP_INTERVAL = 60  # seconds between sweeps for abandoned threads
 
 SYSTEM_PROMPT = """You manage a task board through tools. Today is {today} ({weekday}).
 - Statuses: TODO, IN_PROGRESS, DONE. "Start" means IN_PROGRESS, "close"/"finish" means DONE,
@@ -198,10 +201,26 @@ def summarize(messages: list[BaseMessage]) -> tuple[list[ToolCallRecord], int]:
     return records, turns
 
 
+def _age(created_at: str | None, now: float) -> float:
+    """Seconds since a checkpoint's ISO timestamp; unknown timestamps count as new."""
+    if not created_at:
+        return 0.0
+    try:
+        return now - datetime.fromisoformat(created_at).timestamp()
+    except ValueError:
+        return 0.0
+
+
 class TasksAgent:
     """Runs one request per thread. A run that reaches a destructive call pauses and returns
     ``pending``; ``resume(thread_id, approved)`` finishes it. Finished threads are dropped
-    from the checkpointer, so only paused ones are kept."""
+    from the checkpointer, so only paused ones are kept.
+
+    A paused thread expires ``pause_ttl`` seconds after it paused: it can no longer be
+    confirmed, and it is deleted. Checkpointers that expire items themselves (the DynamoDB
+    one sets ``expires_items``) are not swept; for the others, ``run()`` and ``stream()``
+    sweep abandoned threads at most once a minute.
+    """
 
     def __init__(
         self,
@@ -212,15 +231,23 @@ class TasksAgent:
         max_steps: int = DEFAULT_MAX_STEPS,
         confirm: frozenset[str] = DESTRUCTIVE_TOOLS,
         checkpointer: BaseCheckpointSaver | None = None,
+        pause_ttl: float | None = DEFAULT_PAUSE_TTL,
+        clock: Callable[[], float] = time.time,
     ) -> None:
         self.checkpointer = checkpointer or InMemorySaver()
+        self.pause_ttl = pause_ttl
+        self.clock = clock
+        self._last_sweep = float("-inf")
+        self._sweep_lock = threading.Lock()
         self.graph = build_graph(
             model, tools, max_steps=max_steps, confirm=confirm, checkpointer=self.checkpointer
         )
         self.today = today
         self.max_steps = max_steps
-        # Two confirms for the same thread must not both run the call; one lock is enough here.
+        # Two confirms for the same thread must not both run the call: a resume claims the
+        # thread first, and a second one finds it claimed and gets NothingPending.
         self._resume_lock = threading.Lock()
+        self._claimed: set[str] = set()
 
     def _config(self, thread_id: str) -> dict[str, Any]:
         # The model node enforces max_steps; the recursion limit is only a backstop.
@@ -233,6 +260,7 @@ class TasksAgent:
         system = SystemMessage(SYSTEM_PROMPT.format(today=today.isoformat(), weekday=today.strftime("%A")))
         messages: list[BaseMessage] = [system, *(history or []), HumanMessage(request)]
         thread_id = thread_id or uuid.uuid4().hex
+        self._maybe_sweep()
         return self._invoke({"messages": messages, "stopped": False}, thread_id)
 
     def stream(
@@ -244,17 +272,78 @@ class TasksAgent:
         today = self.today()
         system = SystemMessage(SYSTEM_PROMPT.format(today=today.isoformat(), weekday=today.strftime("%A")))
         messages: list[BaseMessage] = [system, *(history or []), HumanMessage(request)]
+        self._maybe_sweep()
         yield from run_events(self, {"messages": messages, "stopped": False}, thread_id or uuid.uuid4().hex)
 
     def pending(self, thread_id: str) -> list[PendingCall]:
+        """The calls waiting in a thread; an expired pause is deleted and has none."""
         snapshot = self.graph.get_state(self._config(thread_id))
+        if not snapshot.interrupts:
+            return []
+        if self._expired(snapshot.created_at):
+            self.checkpointer.delete_thread(thread_id)
+            return []
         return [PendingCall(**p) for i in snapshot.interrupts for p in i.value["pending"]]
 
-    def resume(self, thread_id: str, approved: bool) -> AgentResult:
+    def _expired(self, created_at: str | None) -> bool:
+        return self.pause_ttl is not None and _age(created_at, self.clock()) > self.pause_ttl
+
+    def expire_paused(self) -> int:
+        """Delete threads whose newest checkpoint is older than ``pause_ttl``; returns how many."""
+        if self.pause_ttl is None:
+            return 0
+        newest: dict[str, str] = {}
+        for item in self.checkpointer.list(None):
+            thread_id = item.config["configurable"]["thread_id"]
+            ts = item.checkpoint.get("ts", "")
+            if ts > newest.get(thread_id, ""):
+                newest[thread_id] = ts
+        expired = [t for t, ts in newest.items() if self._expired(ts)]
+        for thread_id in expired:
+            self.checkpointer.delete_thread(thread_id)
+        return len(expired)
+
+    def _maybe_sweep(self) -> None:
+        if self.pause_ttl is None or getattr(self.checkpointer, "expires_items", False):
+            return
+        now = self.clock()
+        with self._sweep_lock:
+            if now - self._last_sweep < SWEEP_INTERVAL:
+                return
+            self._last_sweep = now
+        self.expire_paused()
+
+    def _claim(self, thread_id: str) -> None:
         with self._resume_lock:
-            if not self.pending(thread_id):
+            if thread_id in self._claimed or not self.pending(thread_id):
                 raise NothingPending(thread_id)
+            self._claimed.add(thread_id)
+
+    def _release(self, thread_id: str) -> None:
+        with self._resume_lock:
+            self._claimed.discard(thread_id)
+
+    def resume(self, thread_id: str, approved: bool) -> AgentResult:
+        self._claim(thread_id)
+        try:
             return self._invoke(Command(resume={"approved": approved}), thread_id)
+        finally:
+            self._release(thread_id)
+
+    def resume_stream(self, thread_id: str, approved: bool) -> Iterator[tuple[str, dict[str, Any]]]:
+        """Like resume(), as events. Raises NothingPending at once, before any event, so the
+        API can still answer 404; the thread stays claimed until the events are consumed."""
+        from .streaming import run_events
+
+        self._claim(thread_id)
+
+        def events() -> Iterator[tuple[str, dict[str, Any]]]:
+            try:
+                yield from run_events(self, Command(resume={"approved": approved}), thread_id)
+            finally:
+                self._release(thread_id)
+
+        return events()
 
     def _invoke(self, payload: Any, thread_id: str) -> AgentResult:
         try:

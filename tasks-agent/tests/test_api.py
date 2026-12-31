@@ -145,3 +145,59 @@ def test_chat_stream_reports_a_failure_as_an_event(client):
         events = parse_sse(test_client.post("/chat/stream", json={"message": "hi"}).text)
     assert [name for name, _ in events] == ["tool_call", "error"]
     assert "boom" not in events[-1][1]["message"]
+
+
+def test_confirm_stream_streams_the_rest_of_the_run(http, backend):
+    pause = parse_sse(http.post("/chat/stream", json={"message": "delete task 4"}).text)[-1][1]
+    response = http.post(f"/chat/{pause['thread_id']}/confirm/stream", json={"approved": True})
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    events = parse_sse(response.text)
+    kinds = [name for name, _ in events]
+    assert kinds[0] == "tool_result" and events[0][1]["result"] == {"deleted": 4}
+    assert "token" in kinds
+    assert kinds[-1] == "done" and events[-1][1]["reply"] == "Deleted task #4."
+    assert 4 not in backend.snapshot()
+    # The thread is finished, so a second confirm finds nothing waiting.
+    again = http.post(f"/chat/{pause['thread_id']}/confirm/stream", json={"approved": True})
+    assert again.status_code == 404
+
+
+def test_confirm_stream_reject(http, backend):
+    pause = http.post("/chat", json={"message": "delete task 4"}).json()
+    events = parse_sse(http.post(f"/chat/{pause['thread_id']}/confirm/stream", json={"approved": False}).text)
+    assert events[0][0] == "tool_result" and events[0][1]["result"]["error"] == "rejected"
+    assert "did not delete task 4" in events[-1][1]["reply"]
+    assert 4 in backend.snapshot()
+
+
+def test_confirm_stream_unknown_thread_is_404_not_an_event_stream(http):
+    response = http.post("/chat/nothing-here/confirm/stream", json={"approved": True})
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Nothing is waiting for confirmation in this thread"
+    assert http.post("/chat/bad%20id/confirm/stream", json={"approved": True}).status_code == 422
+
+
+@pytest.fixture
+def guarded(client):
+    agent = TasksAgent(OfflineChatModel(today=lambda: TODAY), build_tools(client), today=lambda: TODAY)
+    with TestClient(create_app(Settings(origin_secret="s3cret-from-cloudfront"), agent=agent)) as test_client:
+        yield test_client
+
+
+def test_origin_secret_is_required_when_set(guarded):
+    assert guarded.post("/chat", json={"message": "what is overdue?"}).status_code == 403
+    wrong = {"X-Origin-Verify": "s3cret-from-cloudfronT"}
+    assert guarded.post("/chat", json={"message": "what is overdue?"}, headers=wrong).status_code == 403
+    assert guarded.post("/chat/stream", json={"message": "hi"}).status_code == 403
+    assert guarded.post("/chat/abc/confirm", json={"approved": True}).status_code == 403
+    right = {"X-Origin-Verify": "s3cret-from-cloudfront"}
+    assert guarded.post("/chat", json={"message": "what is overdue?"}, headers=right).status_code == 200
+
+
+def test_healthz_stays_open_for_the_readiness_check(guarded):
+    assert guarded.get("/healthz").status_code == 200
+
+
+def test_no_secret_means_no_check(http):
+    assert http.post("/chat", json={"message": "what is overdue?"}).status_code == 200
