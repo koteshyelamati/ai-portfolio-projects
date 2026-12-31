@@ -32,6 +32,28 @@ def test_build_checkpointer(tmp_path):
     saver.conn.close()
 
 
+def test_pause_ttl_and_dynamodb_settings():
+    assert Settings.from_env({}).pause_ttl == 900
+    assert Settings.from_env({"TASKS_AGENT_PAUSE_TTL": "60"}).pause_ttl == 60
+    assert Settings.from_env({"TASKS_AGENT_PAUSE_TTL": "0"}).pause_ttl is None
+    with pytest.raises(ValueError):
+        Settings.from_env({"TASKS_AGENT_PAUSE_TTL": "-1"})
+    assert Settings.from_env({"TASKS_AGENT_CHECKPOINT_TABLE": "t"}).checkpoint_table == "t"
+    with pytest.raises(ValueError, match="not both"):
+        Settings.from_env({"TASKS_AGENT_CHECKPOINT_TABLE": "t", "TASKS_AGENT_CHECKPOINT_DB": "x.sqlite"})
+    assert Settings.from_env({"TASKS_AGENT_ORIGIN_SECRET": "s" * 32}).origin_secret == "s" * 32
+
+
+def test_build_checkpointer_for_a_dynamodb_table(monkeypatch):
+    from tasks_agent.dynamo_checkpoint import DynamoDBSaver
+
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "eu-west-1")
+    saver = build_checkpointer(Settings(checkpoint_table="threads", pause_ttl=120))
+    assert isinstance(saver, DynamoDBSaver)
+    assert saver.table.name == "threads" and saver.ttl_seconds == 120
+    assert build_checkpointer(Settings(checkpoint_table="threads", pause_ttl=None)).ttl_seconds == 900
+
+
 def test_demo_board_matches_the_eval_board():
     assert [t["title"] for t in demo_backend().snapshot().values()][:2] == ["Fix login bug", "Write release notes"]
 
