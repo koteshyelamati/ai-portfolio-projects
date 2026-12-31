@@ -87,9 +87,31 @@ def build_checkpointer(settings: Settings) -> BaseCheckpointSaver:
     return SqliteSaver(conn)
 
 
+def load_openai_key(env: dict[str, str] | None = None) -> bool:
+    """On Lambda the OpenAI key lives in Secrets Manager, not in the function's environment:
+    when ``OPENAI_API_KEY_SECRET_ARN`` is set and ``OPENAI_API_KEY`` is not, read the secret
+    (a plain string, or JSON with an ``OPENAI_API_KEY`` or ``api_key`` field) into the env."""
+    env = os.environ if env is None else env
+    arn = env.get("OPENAI_API_KEY_SECRET_ARN")
+    if not arn or env.get("OPENAI_API_KEY"):
+        return False
+    import boto3
+
+    value = boto3.client("secretsmanager").get_secret_value(SecretId=arn)["SecretString"].strip()
+    if value.startswith("{"):
+        data = json.loads(value)
+        value = data.get("OPENAI_API_KEY") or data.get("api_key") or ""
+    if not value:
+        raise RuntimeError(f"Secret {arn} has no OpenAI API key")
+    env["OPENAI_API_KEY"] = value
+    return True
+
+
 def build_agent(
     settings: Settings, client: TasksClient, checkpointer: BaseCheckpointSaver | None = None
 ) -> TasksAgent:
+    if settings.llm == "openai":
+        load_openai_key()
     return TasksAgent(
         build_model(settings.llm),
         build_tools(client),
