@@ -38,7 +38,7 @@ describe("reducer", () => {
     expect(done.busy).toBe(false);
   });
 
-  it("waits on confirm_required and settles on the confirm response", () => {
+  it("waits on confirm_required, then streams the rest of the run into the same message", () => {
     const sent = reducer(initialState, { type: "send", text: "delete task 4" });
     const pending = [{ id: "d", name: "delete_task", args: { task_id: 4 } }];
     const waiting = play(
@@ -51,16 +51,14 @@ describe("reducer", () => {
 
     const confirming = reducer(waiting, { type: "confirming" });
     expect(confirming.busy).toBe(true);
-    const settled = reducer(confirming, {
-      type: "confirmed",
-      response: {
-        reply: "Deleted task #4.",
-        tool_calls: [{ name: "delete_task", args: { task_id: 4 }, result: { deleted: 4 } }],
-        stopped: false,
-        thread_id: "t1",
-        pending: [],
-      },
-    });
+    expect(confirming.messages[1]).toMatchObject({ text: "", status: "streaming", pending: [] });
+    const settled = play(
+      confirming,
+      { type: "tool_result", id: "d", name: "delete_task", result: { deleted: 4 } },
+      { type: "token", text: "Deleted " },
+      { type: "token", text: "task #4." },
+      { type: "done", thread_id: "t1", reply: "Deleted task #4.", stopped: false },
+    );
     expect(settled.messages[1]).toMatchObject({ text: "Deleted task #4.", status: "done", pending: [] });
     expect(settled.messages[1]!.steps).toEqual([
       { id: "d", name: "delete_task", args: { task_id: 4 }, result: { deleted: 4 }, done: true },

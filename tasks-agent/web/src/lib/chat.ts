@@ -1,6 +1,6 @@
 // Chat state as a pure reducer, so the streaming and confirm flows are testable without React.
 
-import type { ChatEvent, ChatResponse, PendingCall, Role, Turn } from "../api/types";
+import type { ChatEvent, PendingCall, Role, Turn } from "../api/types";
 
 export interface ToolStep {
   id: string;
@@ -32,7 +32,6 @@ export type Action =
   | { type: "send"; text: string }
   | { type: "event"; event: ChatEvent }
   | { type: "confirming" }
-  | { type: "confirmed"; response: ChatResponse }
   | { type: "failed"; message: string };
 
 export const MAX_HISTORY = 20; // the API rejects longer histories
@@ -79,20 +78,12 @@ export function reducer(state: ChatState, action: Action): ChatState {
       return { messages, busy: finished ? false : state.busy };
     }
     case "confirming":
-      return { ...state, busy: true };
-    case "confirmed": {
-      const { response } = action;
-      const messages = updateLast(state, (m) => ({
-        ...m,
-        text: response.reply,
-        // The confirm response carries every call of the request, now with results.
-        steps: response.tool_calls.map((c, i) => ({ id: m.steps[i]?.id ?? `call-${i}`, ...c, done: true })),
-        pending: response.pending,
-        status: response.pending.length ? "waiting" : "done",
-        stopped: response.stopped,
-      }));
-      return { messages, busy: false };
-    }
+      // The rest of the run streams into the same message: the paused calls get their
+      // tool_result events and the reply arrives as tokens again.
+      return {
+        messages: updateLast(state, (m) => ({ ...m, text: "", pending: [], status: "streaming" })),
+        busy: true,
+      };
     case "failed":
       return {
         messages: updateLast(state, (m) => ({ ...m, text: action.message, status: "error", pending: [] })),

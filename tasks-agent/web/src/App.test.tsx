@@ -38,13 +38,11 @@ describe("App", () => {
         ["tool_call", { id: "d", name: "delete_task", args: { task_id: 4 } }],
         ["confirm_required", { thread_id: "t1", reply: "Please confirm: delete task 4. Approve or reject?", pending }],
       ),
-      json({
-        reply: "Deleted task #4.",
-        tool_calls: [{ name: "delete_task", args: { task_id: 4 }, result: { deleted: 4 } }],
-        stopped: false,
-        thread_id: "t1",
-        pending: [],
-      }),
+      sse(
+        ["tool_result", { id: "d", name: "delete_task", result: { deleted: 4 } }],
+        ["token", { text: "Deleted task #4." }],
+        ["done", { thread_id: "t1", reply: "Deleted task #4.", stopped: false }],
+      ),
     );
     render(<App fetchImpl={api.fetchImpl} />);
     const user = await ask("delete task 4");
@@ -56,20 +54,35 @@ describe("App", () => {
     await user.click(within(prompt).getByRole("button", { name: "Approve" }));
     expect(await screen.findByText("Deleted task #4.")).toBeInTheDocument();
     expect(screen.queryByRole("group", { name: "Confirm destructive action" })).not.toBeInTheDocument();
-    expect(api.calls[1]).toEqual({ url: "/chat/t1/confirm", body: { approved: true } });
+    expect(api.calls[1]).toEqual({ url: "/chat/t1/confirm/stream", body: { approved: true } });
   });
 
   it("sends a rejection", async () => {
     const pending = [{ id: "d", name: "delete_task", args: { task_id: 4 } }];
     const api = fakeApi(
       sse(["confirm_required", { thread_id: "t2", reply: "Please confirm", pending }]),
-      json({ reply: "Not confirmed, so I did not delete task 4.", tool_calls: [], stopped: false, thread_id: "t2", pending: [] }),
+      sse(["done", { thread_id: "t2", reply: "Not confirmed, so I did not delete task 4.", stopped: false }]),
     );
     render(<App fetchImpl={api.fetchImpl} />);
     const user = await ask("delete task 4");
     await user.click(await screen.findByRole("button", { name: "Reject" }));
     expect(await screen.findByText("Not confirmed, so I did not delete task 4.")).toBeInTheDocument();
     expect(api.calls[1]!.body).toEqual({ approved: false });
+  });
+
+  it("says so when the pause has expired", async () => {
+    const pending = [{ id: "d", name: "delete_task", args: { task_id: 4 } }];
+    const api = fakeApi(
+      sse(["confirm_required", { thread_id: "t3", reply: "Please confirm", pending }]),
+      json({ detail: "Nothing is waiting for confirmation in this thread" }, 404),
+    );
+    render(<App fetchImpl={api.fetchImpl} />);
+    const user = await ask("delete task 4");
+    await user.click(await screen.findByRole("button", { name: "Approve" }));
+    expect(await screen.findByText("Nothing is waiting for confirmation in this thread")).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Confirm destructive action" })).not.toBeInTheDocument();
+    await user.type(screen.getByLabelText("Message"), "what is overdue?");
+    expect(screen.getByRole("button", { name: "Send" })).toBeEnabled(); // the composer is unlocked again
   });
 
   it("sends earlier turns as history", async () => {

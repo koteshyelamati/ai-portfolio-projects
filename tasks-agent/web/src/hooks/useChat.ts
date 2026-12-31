@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useReducer, useRef } from "react";
 
-import { ApiError, confirm, streamChat } from "../api/client";
+import { ApiError, streamChat, streamConfirm } from "../api/client";
+import type { ChatEvent } from "../api/types";
 import { historyOf, initialState, reducer } from "../lib/chat";
 
 function messageFor(error: unknown): string {
@@ -16,23 +17,27 @@ export function useChat(fetchImpl: typeof fetch = (...args) => fetch(...args)) {
 
   useEffect(() => () => abort.current?.abort(), []);
 
+  const consume = useCallback(async (start: (signal: AbortSignal) => AsyncGenerator<ChatEvent>) => {
+    abort.current?.abort();
+    const controller = new AbortController();
+    abort.current = controller;
+    try {
+      for await (const event of start(controller.signal)) {
+        dispatch({ type: "event", event });
+      }
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      dispatch({ type: "failed", message: messageFor(error) });
+    }
+  }, []);
+
   const send = useCallback(
     async (text: string) => {
       const history = historyOf(messages.current);
       dispatch({ type: "send", text });
-      abort.current?.abort();
-      const controller = new AbortController();
-      abort.current = controller;
-      try {
-        for await (const event of streamChat(text, history, controller.signal, fetchImpl)) {
-          dispatch({ type: "event", event });
-        }
-      } catch (error) {
-        if (controller.signal.aborted) return;
-        dispatch({ type: "failed", message: messageFor(error) });
-      }
+      await consume((signal) => streamChat(text, history, signal, fetchImpl));
     },
-    [fetchImpl],
+    [consume, fetchImpl],
   );
 
   const decide = useCallback(
@@ -40,13 +45,9 @@ export function useChat(fetchImpl: typeof fetch = (...args) => fetch(...args)) {
       const threadId = messages.current.at(-1)?.threadId;
       if (!threadId) return;
       dispatch({ type: "confirming" });
-      try {
-        dispatch({ type: "confirmed", response: await confirm(threadId, approved, fetchImpl) });
-      } catch (error) {
-        dispatch({ type: "failed", message: messageFor(error) });
-      }
+      await consume((signal) => streamConfirm(threadId, approved, signal, fetchImpl));
     },
-    [fetchImpl],
+    [consume, fetchImpl],
   );
 
   return { ...state, send, decide };
