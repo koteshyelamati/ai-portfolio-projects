@@ -1,0 +1,157 @@
+name: tasks-agent-deploy
+
+# Checks the deploy templates on every PR. Deploys main to AWS through a GitHub OIDC role
+# (no stored keys) only when the TASKS_AGENT_DEPLOY_ROLE_ARN variable is set.
+# See tasks-agent/deploy/DEPLOY.md.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "tasks-agent/**"
+      - ".github/workflows/tasks-agent-deploy.yml"
+  pull_request:
+    paths:
+      - "tasks-agent/deploy/**"
+      - "tasks-agent/tasks_agent/**"
+      - "tasks-agent/web/src/api/**"
+      - ".github/workflows/tasks-agent-deploy.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tasks-agent-deploy-${{ github.ref }}
+  cancel-in-progress: false # never interrupt a CloudFormation update halfway
+
+env:
+  STACK_NAME: ${{ vars.TASKS_AGENT_STACK_NAME || 'tasks-agent' }}
+  TASKS_STACK_NAME: ${{ vars.TASKS_STACK_NAME || 'springboot-angular-tasks' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tasks-agent/deploy
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: tasks-agent/deploy/requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - run: cfn-lint template.yaml github-oidc-role.yaml
+      - run: python -m pytest -q
+
+  deploy:
+    needs: check
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.TASKS_AGENT_DEPLOY_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    environment:
+      name: tasks-agent-production
+      url: ${{ steps.stack.outputs.site }}
+    permissions:
+      contents: read
+      id-token: write # OIDC token for sts:AssumeRoleWithWebIdentity
+    env:
+      AWS_REGION: ${{ vars.TASKS_AGENT_AWS_REGION || 'eu-west-1' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: tasks-agent/web/package-lock.json
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.TASKS_AGENT_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Check the origin secret is set
+        env:
+          ORIGIN_SECRET: ${{ secrets.TASKS_AGENT_ORIGIN_SECRET }}
+        run: |
+          test "${#ORIGIN_SECRET}" -ge 32 || { echo "::error::Set the TASKS_AGENT_ORIGIN_SECRET secret (32+ characters, see DEPLOY.md)"; exit 1; }
+
+      - name: Read the tasks API URL
+        id: tasks
+        run: |
+          url=$(aws cloudformation describe-stacks --stack-name "$TASKS_STACK_NAME" \
+            --query "Stacks[0].Outputs[?OutputKey=='SiteUrl'].OutputValue" --output text)
+          test -n "$url" && test "$url" != None || { echo "::error::$TASKS_STACK_NAME has no SiteUrl output"; exit 1; }
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+      - name: Build and upload the Lambda zip
+        id: zip
+        working-directory: tasks-agent
+        env:
+          BUCKET: ${{ vars.TASKS_AGENT_ARTIFACT_BUCKET }}
+        run: |
+          deploy/build.sh dist/agent.zip
+          key="$STACK_NAME/${GITHUB_SHA}.zip"
+          aws s3 cp dist/agent.zip "s3://$BUCKET/$key"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy the stack
+        id: stack
+        env:
+          ORIGIN_SECRET: ${{ secrets.TASKS_AGENT_ORIGIN_SECRET }}
+        run: |
+          aws cloudformation deploy --no-fail-on-empty-changeset \
+            --stack-name "$STACK_NAME" \
+            --template-file tasks-agent/deploy/template.yaml \
+            --role-arn "${{ vars.TASKS_AGENT_EXECUTION_ROLE_ARN }}" \
+            --capabilities CAPABILITY_IAM \
+            --parameter-overrides \
+              "TasksApiUrl=${{ steps.tasks.outputs.url }}" \
+              "CodeBucket=${{ vars.TASKS_AGENT_ARTIFACT_BUCKET }}" \
+              "CodeKey=${{ steps.zip.outputs.key }}" \
+              "OriginVerifySecret=$ORIGIN_SECRET" \
+              "LlmProvider=${{ vars.TASKS_AGENT_LLM || 'offline' }}" \
+              "OpenAiApiKeySecretArn=${{ vars.TASKS_AGENT_OPENAI_SECRET_ARN }}"
+          out() { aws cloudformation describe-stacks --stack-name "$STACK_NAME" \
+            --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text; }
+          {
+            echo "site=$(out SiteUrl)"
+            echo "function-url=$(out FunctionUrl)"
+            echo "bucket=$(out WebBucketName)"
+            echo "distribution=$(out DistributionId)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build and upload the panel
+        working-directory: tasks-agent/web
+        env:
+          BUCKET: ${{ steps.stack.outputs.bucket }}
+        run: |
+          npm ci
+          npm run build
+          # Hashed assets are immutable; index.html must be revalidated so a deploy shows up at once.
+          aws s3 sync dist/assets "s3://$BUCKET/assets" --delete --cache-control "public,max-age=31536000,immutable"
+          aws s3 sync dist "s3://$BUCKET" --delete --exclude "assets/*" --cache-control "no-cache"
+          aws cloudfront create-invalidation --distribution-id "${{ steps.stack.outputs.distribution }}" --paths /index.html /
+
+      - name: Smoke test
+        working-directory: tasks-agent
+        env:
+          SITE_URL: ${{ steps.stack.outputs.site }}
+          FUNCTION_URL: ${{ steps.stack.outputs.function-url }}
+        run: |
+          pip install httpx
+          # The function URL must refuse requests that did not come through CloudFront...
+          python scripts/smoke_test.py "$FUNCTION_URL" --expect-forbidden
+          # ...and the site must work end to end. This creates one task on the board and deletes it.
+          python scripts/smoke_test.py "$SITE_URL" --panel
+          echo "tasks-agent: $SITE_URL" >> "$GITHUB_STEP_SUMMARY"
+
+  not-configured:
+    needs: check
+    if: github.event_name != 'pull_request' && vars.TASKS_AGENT_DEPLOY_ROLE_ARN == ''
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "::notice::Deploy skipped - set TASKS_AGENT_DEPLOY_ROLE_ARN (see tasks-agent/deploy/DEPLOY.md)"
