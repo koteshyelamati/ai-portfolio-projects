@@ -1,0 +1,20 @@
+# SPRING_PROFILES_ACTIVE=openai OPENAI_API_KEY=sk-... : OpenAI chat and embeddings.
+spring:
+  ai:
+    model:
+      chat: openai
+      embedding: openai
+    openai:
+      api-key: ${OPENAI_API_KEY}
+      chat:
+        options:
+          model: ${SUPPORT_BOT_CHAT_MODEL:gpt-4o-mini}
+          temperature: 0.0
+      embedding:
+        options:
+          model: ${SUPPORT_BOT_EMBEDDING_MODEL:text-embedding-3-small}
+
+support-bot:
+  llm: openai
+  # text-embedding-3-small cosine scores sit higher than the hashing model's.
+  similarity-threshold: ${SUPPORT_BOT_SIMILARITY_THRESHOLD:0.3}
