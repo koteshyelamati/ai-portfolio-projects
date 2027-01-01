@@ -1,0 +1,34 @@
+spring:
+  application:
+    name: spring-ai-support-bot
+  mvc:
+    problemdetails:
+      enabled: true
+  ai:
+    # Spring AI's OpenAI auto-configuration is on the classpath but off unless the openai
+    # profile is active (application-openai.yml).
+    model:
+      chat: none
+      embedding: none
+      image: none
+      audio:
+        speech: none
+        transcription: none
+      moderation: none
+
+server:
+  port: ${PORT:8080}
+
+support-bot:
+  llm: offline
+  knowledge: ${SUPPORT_BOT_KNOWLEDGE:classpath:knowledge/*.md}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      probes:
+        enabled: true
