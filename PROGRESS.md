@@ -2,7 +2,13 @@
 
 ## Active project
 
-None. **tasks-agent** was finished on 2026-12-31, so the next run starts a new project (see Next steps).
+**spring-ai-support-bot** (started 2027-01-01, day 1 done). A support bot for the task board on
+Spring Boot 3.5 and Spring AI 1.1: RAG over six Markdown help articles with checked `[n]`
+citations, `POST /api/chat` and `GET /api/articles`, offline hashing embeddings and an
+extractive chat model (no API key needed), OpenAI behind the `openai` profile, and a
+33-question eval in CI. 48 tests. See `spring-ai-support-bot/README.md`.
+
+### Finished projects
 
 **tasks-agent**: ✅ complete (2026-12-29 → 2026-12-31). A LangChain tool-calling agent (Python,
 LangGraph, FastAPI, React) over the springboot-angular-tasks REST API:
@@ -30,28 +36,76 @@ until `PIPELINE_DEPLOY_ROLE_ARN` is set (see `s3-glue-pipeline/deploy/DEPLOY.md`
 
 ## Next steps
 
-1. **Start a new project.** The five suggested projects and two follow-ups are all done. Candidates
-   that add something new to the profile:
-   - **spring-ai-support-bot** (suggested first): Spring Boot 3.5 + Spring AI with RAG over a
-     pgvector store, tool calls into the springboot-angular-tasks API, and an Angular chat UI.
-     It's the Java side of the stack, which has no LLM project yet. Use an offline
-     `ChatModel`/`EmbeddingModel` stub for tests and an eval, like tasks-agent.
-   - **bedrock-rag-serverless**: the rag-chatbot ideas on AWS: Bedrock Knowledge Bases or
-     Titan embeddings, S3 ingestion with an event-driven Lambda, OpenSearch Serverless or S3
-     Vectors, and fakes for the Bedrock clients so it runs without an account.
-2. **tasks-agent follow-ups (optional):**
+1. **spring-ai-support-bot day 2: tools.** Spring AI `@Tool` methods over the
+   springboot-angular-tasks REST API (list/overdue, get, create, move; delete behind a
+   confirmation, as in tasks-agent) through a typed `RestClient`, with an in-memory fake of
+   the API for tests. The offline `ExtractiveChatModel` can't call tools, so add a rule-based
+   offline model that emits `AssistantMessage.ToolCall`s (Spring AI runs them through
+   `ToolCallingManager`) and extend the eval with tool-call cases (calls made, end state).
+   Route between "answer from the articles" and "act on the board".
+2. **Day 3:** `PgVectorStore` behind a profile (Testcontainers test, re-index only changed
+   articles by content hash), `ChatClient.stream()` over SSE, and an Angular chat panel with
+   clickable citations. Possibly an AWS deploy (ECS Fargate or App Runner + RDS pgvector).
+3. **Eval:** add paraphrased questions written without looking at the articles, to measure
+   how far word overlap really gets; the current questions were written alongside the
+   articles. Known miss: "How do I change my password?" is answered instead of refused.
+4. **tasks-agent follow-ups (optional):**
    - Make cross-instance confirms safe: a conditional write in `DynamoDBSaver` when a resume
      claims a thread.
    - Run the eval with `TASKS_AGENT_LLM=openai` if a key is ever available.
    - Read the adapter layer version from its public SSM parameter instead of the template default.
-3. Possible spring-kafka-orders follow-ups:
-   - A DLT alarm. Its meter carries an `exception` dimension, so the alarm needs a Metrics
-     Insights query.
-   - Autoscaling on consumer lag.
-4. None of the deploy workflows has run against AWS yet. Each needs its role ARN variable (see each
+5. Possible spring-kafka-orders follow-ups: a DLT alarm (Metrics Insights query, because the
+   meter carries an `exception` dimension) and autoscaling on consumer lag.
+6. None of the deploy workflows has run against AWS yet. Each needs its role ARN variable (see each
    project's DEPLOY.md).
 
 ## Run history
+
+### 2027-01-01: spring-ai-support-bot day 1 (new project)
+- Issues: #125 (scaffold + article ingestion), #126 (offline models), #127 (RAG service + API),
+  #128 (eval + CI), #129 (docs, progress, open-source ideas)
+- PR #130 (15 commits):
+  - **Project:** Maven, Spring Boot 3.5.16, Spring AI 1.1.8 BOM (`spring-ai-client-chat`,
+    `spring-ai-vector-store`, `spring-ai-starter-model-openai`). Every `spring.ai.model.*` is
+    `none` in `application.yml`; the `openai` profile turns chat and embeddings on.
+  - **Articles:** six Markdown files on the task board (statuses, priorities and due dates,
+    overdue rules, the API, errors, Docker/AWS data), checked against springboot-angular-tasks'
+    code (button labels, card contents, the 7-day RDS backup retention, the server's local date).
+  - **Splitter:** one `Document` per `##` section ("Overview" for an intro), long sections
+    split by paragraph, text starting "Title — Section", metadata `source/title/section/anchor`,
+    name-based UUID ids.
+  - **Offline models:** `HashingEmbeddingModel` (words + pairs in 1,024 signed dimensions,
+    `1 + log tf`, IDF fitted on the articles at start-up, heading counted twice, unknown
+    query words dropped, a reserved dimension for all-unknown queries) and `ExtractiveChatModel`
+    (parses the numbered sections back out of the prompt and answers with the best one or
+    two sentences, cited, or says it can't find it below 40% coverage).
+  - **Service:** top-4 sections above 0.15 similarity; no sections means no model call. A
+    follow-up with a pronoun or ≤2 content words is searched with the previous question. `[n]`
+    markers that don't name a sent section are removed; no citation left = `grounded: false`.
+  - **API:** `POST /api/chat` (question ≤500 chars, ≤10 history turns), `GET /api/articles`,
+    RFC 7807 with an `errors` map.
+  - **Eval:** 28 answerable + 5 unanswerable questions. hit@1 0.93, hit@3 1.00, MRR 0.96,
+    correct 1.00, refusals 0.80 (thresholds 1.00 / 0.95 / 0.95 / 0.80). Report in the CI job
+    summary.
+  - **CI:** new `spring-ai-support-bot` workflow: `mvn verify`, and a smoke test
+    (`scripts/smoke-test.sh`) against the packaged jar.
+  - **Tests:** 48 (splitter, tokenizer, both models, prompt format, service with a scripted
+    model, knowledge base, MockMvc, model wiring for offline and openai, eval).
+  - **Caught while building:**
+    - A query of only unknown words became a zero vector, and `SimpleVectorStore` throws on
+      those ("Vectors cannot have zero norm"). Fixed with the reserved dimension.
+    - `Set.of` in the stop-word list had "there" twice, which throws at class load.
+    - The first eval run scored 0.75 correct, 0.89 hit@3. A generic unseen word ("cause",
+      "possible") outweighed everything a sentence matched, and unknown words shrank every
+      retrieval score below the threshold. Three article sentences were also reworded to use the
+      words people ask with; the README says so, since it makes the scores optimistic.
+    - A stale `target/eval-report.md` was read once after a run that had errored; check the
+      build result before reading the report.
+- OPEN_SOURCE_IDEAS.md: added stlahxm/llm-cassette #5 (record/replay for Spring AI's
+  `ChatModel`). Retired spring-ai #7360 (PR #7506) and noted #7194 (PR #7199). Re-checked
+  fastagentic #36/#69 (still free) and citrus #2339 (4 comments, unassigned).
+- The OPEN_SOURCE_IDEAS check used GitHub search only; this run has no API access to other
+  repositories.
 
 ### 2026-12-31: tasks-agent day 3, AWS (project complete)
 - Issues: #119 (pause expiry + DynamoDB checkpointer), #120 (streaming confirm + origin check),
