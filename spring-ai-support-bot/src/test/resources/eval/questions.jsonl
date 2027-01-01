@@ -1,0 +1,33 @@
+{"question": "How do I create a new task?", "expect": "getting-started.md#create-your-first-task", "contains": "New task"}
+{"question": "What priority does a new task get by default?", "expect": "priorities-and-due-dates.md#priorities", "contains": "Medium"}
+{"question": "Can I restore a task after deleting it?", "expect": "tasks-and-statuses.md#delete-a-task", "contains": "cannot be restored"}
+{"question": "How long can a task title be?", "expect": "tasks-and-statuses.md#title-and-description-limits", "contains": "120 characters"}
+{"question": "What is the maximum length of a description?", "expect": "tasks-and-statuses.md#title-and-description-limits", "contains": "2000"}
+{"question": "When does a task count as overdue?", "expect": "priorities-and-due-dates.md#when-is-a-task-overdue", "contains": "before today"}
+{"question": "Is a task that is due today overdue?", "expect": "priorities-and-due-dates.md#when-is-a-task-overdue", "contains": "not overdue yet"}
+{"question": "How are cards ordered in a column?", "expect": "priorities-and-due-dates.md#how-cards-are-ordered", "contains": "earliest first"}
+{"question": "Can I reorder cards by dragging them?", "expect": "priorities-and-due-dates.md#how-cards-are-ordered", "contains": "cannot reorder"}
+{"question": "How do I list only overdue tasks through the API?", "expect": "priorities-and-due-dates.md#show-only-overdue-tasks", "contains": "overdue=true"}
+{"question": "What does a 409 conflict error mean?", "expect": "errors-and-troubleshooting.md#409-conflict", "contains": "someone else changed"}
+{"question": "Why did I get a 404 Not Found?", "expect": "errors-and-troubleshooting.md#404-not-found", "contains": "does not exist"}
+{"question": "What format are API errors returned in?", "expect": "errors-and-troubleshooting.md#error-format", "contains": "problem+json"}
+{"question": "What causes a 400 Bad Request?", "expect": "errors-and-troubleshooting.md#400-bad-request", "contains": "rejected"}
+{"question": "The board shows a network error banner and does not load", "expect": "errors-and-troubleshooting.md#the-board-does-not-load", "contains": "not reachable"}
+{"question": "Which endpoint changes only the status of a task?", "expect": "api-reference.md#endpoints", "contains": "PATCH"}
+{"question": "Does the task list support paging?", "expect": "api-reference.md#filtering-the-list", "contains": "no paging"}
+{"question": "Does the API need an API key?", "expect": "api-reference.md#authentication", "contains": "no sign-in"}
+{"question": "Which health check endpoint should a load balancer use?", "expect": "api-reference.md#health-checks", "contains": "/actuator/health"}
+{"question": "Where are tasks stored?", "expect": "deployment-and-data.md#where-the-data-is-stored", "contains": "PostgreSQL"}
+{"question": "How long are database backups kept?", "expect": "deployment-and-data.md#backups-and-restores", "contains": "seven days"}
+{"question": "How do I run the board with Docker?", "expect": "deployment-and-data.md#running-with-docker", "contains": "docker compose up"}
+{"question": "How do I allow the board on another origin to call the API?", "expect": "deployment-and-data.md#cross-origin-requests", "contains": "CORS_ALLOWED_ORIGINS"}
+{"question": "How do I move a card to the next column?", "expect": "tasks-and-statuses.md#move-a-task-to-another-column", "contains": "arrow buttons"}
+{"question": "What happens to a field I clear when editing a task?", "expect": "tasks-and-statuses.md#edit-a-task", "contains": "cleared"}
+{"question": "What are the possible statuses of a task?", "expect": "tasks-and-statuses.md#the-three-statuses", "contains": "IN_PROGRESS"}
+{"question": "How do I remove the due date from a task?", "expect": "priorities-and-due-dates.md#due-dates", "contains": "clearing the field"}
+{"question": "How can I export my tasks to Excel?", "expect": null}
+{"question": "Can I assign a task to a colleague?", "expect": null}
+{"question": "What is the weather in Paris tomorrow?", "expect": null}
+{"question": "Does the board send reminders before a deadline?", "expect": "priorities-and-due-dates.md#priorities", "contains": "does not send reminders"}
+{"question": "Can I attach files to a task?", "expect": null}
+{"question": "How do I change my password?", "expect": null}
