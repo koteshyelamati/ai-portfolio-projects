@@ -1,0 +1,60 @@
+name: spring-ai-support-bot
+
+on:
+  push:
+    branches: [main]
+    paths: ["spring-ai-support-bot/**", ".github/workflows/spring-ai-support-bot.yml"]
+  pull_request:
+    paths: ["spring-ai-support-bot/**", ".github/workflows/spring-ai-support-bot.yml"]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: spring-ai-support-bot
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          cache-dependency-path: spring-ai-support-bot/pom.xml
+      # Unit, MockMvc and Spring context tests, plus the eval (offline models, no API key).
+      - run: mvn -B -ntp verify
+      - name: Eval report
+        if: always()
+        run: |
+          if [ -f target/eval-report.md ]; then cat target/eval-report.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: support-bot-reports
+          path: |
+            spring-ai-support-bot/target/eval-report.md
+            spring-ai-support-bot/target/surefire-reports
+          if-no-files-found: ignore
+
+  smoke:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: spring-ai-support-bot
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          cache-dependency-path: spring-ai-support-bot/pom.xml
+      - run: mvn -B -ntp package -DskipTests
+      - name: Start the jar (offline models)
+        run: nohup java -jar target/spring-ai-support-bot-0.1.0.jar > app.log 2>&1 &
+      - name: Smoke test (health, articles, grounded answer, follow-up, refusal, 400)
+        run: scripts/smoke-test.sh
+      - name: Show the log
+        if: failure()
+        run: cat app.log
