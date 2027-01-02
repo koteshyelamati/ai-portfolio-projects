@@ -1,5 +1,6 @@
 package com.kotesh.supportbot.board;
 
+import com.fasterxml.jackson.annotation.JsonFormat;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
@@ -20,8 +21,12 @@ public interface TaskBoard {
                 boolean overdue, Instant createdAt, Instant updatedAt) {
     }
 
-    /** The body of {@code POST /api/tasks}; a null priority becomes MEDIUM on the board. */
-    record NewTask(String title, String description, Priority priority, LocalDate dueDate) {
+    /**
+     * The body of {@code POST /api/tasks}; a null priority becomes MEDIUM on the board. The due
+     * date is always written as {@code yyyy-MM-dd}, whatever the ObjectMapper's date settings.
+     */
+    record NewTask(String title, String description, Priority priority,
+                   @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = "yyyy-MM-dd") LocalDate dueDate) {
     }
 
     /** {@code GET /api/tasks?status=&overdue=}; a null status means every column. */
