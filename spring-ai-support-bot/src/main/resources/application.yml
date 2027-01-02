@@ -22,6 +22,10 @@ server:
 support-bot:
   llm: offline
   knowledge: ${SUPPORT_BOT_KNOWLEDGE:classpath:knowledge/*.md}
+  # none: answers only. memory: a board in the bot's memory (demos, smoke test).
+  # rest: springboot-angular-tasks at SUPPORT_BOT_BOARD_URL (e.g. http://localhost:8080).
+  board:
+    mode: ${SUPPORT_BOT_BOARD_MODE:none}
 
 management:
   endpoints:

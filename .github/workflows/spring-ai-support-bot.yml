@@ -3,9 +3,9 @@ name: spring-ai-support-bot
 on:
   push:
     branches: [main]
-    paths: ["spring-ai-support-bot/**", ".github/workflows/spring-ai-support-bot.yml"]
+    paths: ["spring-ai-support-bot/**", "springboot-angular-tasks/backend/**", ".github/workflows/spring-ai-support-bot.yml"]
   pull_request:
-    paths: ["spring-ai-support-bot/**", ".github/workflows/spring-ai-support-bot.yml"]
+    paths: ["spring-ai-support-bot/**", "springboot-angular-tasks/backend/**", ".github/workflows/spring-ai-support-bot.yml"]
 
 jobs:
   verify:
@@ -26,7 +26,9 @@ jobs:
       - name: Eval report
         if: always()
         run: |
-          if [ -f target/eval-report.md ]; then cat target/eval-report.md >> "$GITHUB_STEP_SUMMARY"; fi
+          for f in target/eval-report.md target/eval-board-report.md; do
+            if [ -f "$f" ]; then cat "$f" >> "$GITHUB_STEP_SUMMARY"; echo >> "$GITHUB_STEP_SUMMARY"; fi
+          done
       - name: Upload reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -34,6 +36,7 @@ jobs:
           name: support-bot-reports
           path: |
             spring-ai-support-bot/target/eval-report.md
+            spring-ai-support-bot/target/eval-board-report.md
             spring-ai-support-bot/target/surefire-reports
           if-no-files-found: ignore
 
@@ -51,10 +54,24 @@ jobs:
           cache: maven
           cache-dependency-path: spring-ai-support-bot/pom.xml
       - run: mvn -B -ntp package -DskipTests
-      - name: Start the jar (offline models)
+      - name: Start the jar (offline models, no board)
         run: nohup java -jar target/spring-ai-support-bot-0.1.0.jar > app.log 2>&1 &
-      - name: Smoke test (health, articles, grounded answer, follow-up, refusal, 400)
+      - name: Smoke test (health, articles, grounded answer, follow-up, refusal, 400, command without a board)
         run: scripts/smoke-test.sh
-      - name: Show the log
+      - name: Start the jar with the in-memory board
+        run: SUPPORT_BOT_BOARD_MODE=memory nohup java -jar target/spring-ai-support-bot-0.1.0.jar --server.port=8081 > app-memory.log 2>&1 &
+      - name: Smoke test with the in-memory board (create, list, move, confirmed delete)
+        run: BOARD=1 BASE_URL=http://localhost:8081 scripts/smoke-test.sh
+      - name: Build and start springboot-angular-tasks (H2)
+        working-directory: springboot-angular-tasks/backend
+        run: |
+          mvn -B -ntp package -DskipTests
+          nohup java -jar target/tasks-api-0.1.0.jar --server.port=8090 > ../../spring-ai-support-bot/tasks.log 2>&1 &
+          for _ in $(seq 1 60); do curl -sf http://localhost:8090/actuator/health >/dev/null && break; sleep 1; done
+      - name: Start the jar against the real board
+        run: SUPPORT_BOT_BOARD_MODE=rest SUPPORT_BOT_BOARD_URL=http://localhost:8090 nohup java -jar target/spring-ai-support-bot-0.1.0.jar --server.port=8082 > app-rest.log 2>&1 &
+      - name: Smoke test against springboot-angular-tasks
+        run: BOARD=1 BASE_URL=http://localhost:8082 scripts/smoke-test.sh
+      - name: Show the logs
         if: failure()
-        run: cat app.log
+        run: tail -n 200 app*.log tasks.log

@@ -2,11 +2,13 @@
 
 ## Active project
 
-**spring-ai-support-bot** (started 2027-01-01, day 1 done). A support bot for the task board on
+**spring-ai-support-bot** (started 2027-01-01, day 2 done). A support bot for the task board on
 Spring Boot 3.5 and Spring AI 1.1: RAG over six Markdown help articles with checked `[n]`
-citations, `POST /api/chat` and `GET /api/articles`, offline hashing embeddings and an
-extractive chat model (no API key needed), OpenAI behind the `openai` profile, and a
-33-question eval in CI. 48 tests. See `spring-ai-support-bot/README.md`.
+citations, plus Spring AI `@Tool` methods that list, show, create, move and delete tasks on
+springboot-angular-tasks (deletes wait for `POST /api/actions/{id}/confirm`). Rule-based
+routing between answers and actions, offline embedding, answer and tool-calling models (no
+API key needed), OpenAI behind the `openai` profile, and two evals in CI (33 questions, 23
+board cases). 148 tests. See `spring-ai-support-bot/README.md`.
 
 ### Finished projects
 
@@ -36,19 +38,17 @@ until `PIPELINE_DEPLOY_ROLE_ARN` is set (see `s3-glue-pipeline/deploy/DEPLOY.md`
 
 ## Next steps
 
-1. **spring-ai-support-bot day 2: tools.** Spring AI `@Tool` methods over the
-   springboot-angular-tasks REST API (list/overdue, get, create, move; delete behind a
-   confirmation, as in tasks-agent) through a typed `RestClient`, with an in-memory fake of
-   the API for tests. The offline `ExtractiveChatModel` can't call tools, so add a rule-based
-   offline model that emits `AssistantMessage.ToolCall`s (Spring AI runs them through
-   `ToolCallingManager`) and extend the eval with tool-call cases (calls made, end state).
-   Route between "answer from the articles" and "act on the board".
-2. **Day 3:** `PgVectorStore` behind a profile (Testcontainers test, re-index only changed
-   articles by content hash), `ChatClient.stream()` over SSE, and an Angular chat panel with
-   clickable citations. Possibly an AWS deploy (ECS Fargate or App Runner + RDS pgvector).
+1. **spring-ai-support-bot day 3:** `PgVectorStore` behind a profile (Testcontainers test,
+   re-index only changed articles by content hash), `ChatClient.stream()` over SSE, and an
+   Angular chat panel with clickable citations, the tool calls and Approve / Reject for
+   pending deletes. Possibly an AWS deploy (ECS Fargate or App Runner + RDS pgvector, next to
+   the board).
+2. **Board follow-ups:** tasks by title ("delete the old report": the offline parser only knows
+   ids), and pending actions in a shared store so a confirm can reach any instance.
 3. **Eval:** add paraphrased questions written without looking at the articles, to measure
    how far word overlap really gets; the current questions were written alongside the
-   articles. Known miss: "How do I change my password?" is answered instead of refused.
+   articles. Known miss: "How do I change my password?" is answered instead of refused. The
+   board cases likewise use phrasings the parser was written for.
 4. **tasks-agent follow-ups (optional):**
    - Make cross-instance confirms safe: a conditional write in `DynamoDBSaver` when a resume
      claims a thread.
@@ -60,6 +60,51 @@ until `PIPELINE_DEPLOY_ROLE_ARN` is set (see `s3-glue-pipeline/deploy/DEPLOY.md`
    project's DEPLOY.md).
 
 ## Run history
+
+### 2027-01-02: spring-ai-support-bot day 2 (board tools)
+- Issues: #131 (board client + in-memory board), #132 (`@Tool` methods + confirmation),
+  #133 (offline tool-calling model + routing), #134 (API, eval, smoke test, CI),
+  #135 (docs, progress, open-source ideas)
+- PR #136 (20 commits):
+  - **Board:** `TaskBoard` interface; `RestTaskBoard` on `RestClient` (404 →
+    `TaskNotFoundException`, RFC 7807 detail + field errors → `TaskBoardException`, connection
+    failures too) and `InMemoryTaskBoard` with the API's defaults, overdue rule and validation.
+    `support-bot.board.mode` = `none` | `memory` | `rest` (+ `url`, timeouts).
+  - **Tools:** `BoardTools` with `list_tasks`, `get_task`, `create_task`, `move_task`,
+    `delete_task`. Refusals come back to the model as `{"error": ...}`. An `ActionLog` in the
+    `ToolContext` records every call for the response. `delete_task` stores a `PendingAction`
+    (15 min, taken once) instead of deleting.
+  - **Routing:** `IntentRouter` (rules): how-to questions → articles, commands and "which tasks
+    are …" → board. A test checks all 33 eval questions still go to the articles.
+  - **Offline model:** `BoardCommandParser` (list by column/overdue, show/move/delete by id,
+    create with title, priority and relative or ISO due dates, several commands per message)
+    and `BoardCommandModel`, which emits `AssistantMessage.ToolCall`s, runs them through
+    `ToolCallingManager` like Spring AI's own models, and replies from the tool results.
+  - **Agent + API:** `BoardAgent` (ChatClient + tools + a system prompt with today's date) and
+    `ChatService`. `/api/chat` now returns `mode`, `actions` and `pending`;
+    `POST /api/actions/{id}/confirm` runs or drops the delete without the model (404 for
+    unknown, used or expired ids); `/api/articles` reports `boardConnected`. With
+    `support-bot.llm=openai` the board agent uses the OpenAI model (wiring tested, not run).
+  - **Eval:** `BoardActionEvalTest`, 23 cases (route, exact tool calls, failures, pending and
+    confirm/reject, end state, reply phrase): 23/23. The article eval is unchanged (hit@3
+    1.00, MRR 0.96, correct 1.00, refusals 0.80).
+  - **Smoke test / CI:** `BOARD=1 scripts/smoke-test.sh` creates, lists, moves and deletes
+    (with confirm, then a 404 on reuse). CI runs it with no board, with the in-memory board,
+    and against springboot-angular-tasks built from the repo; both eval reports go to the job
+    summary. All three ran locally before the push.
+  - **Tests:** 148 (from 48).
+  - **Caught while building:**
+    - A plain `RestClient.builder()` wrote `dueDate` as `[2027,1,10]`; `NewTask` now pins
+      `yyyy-MM-dd`.
+    - Spring AI's tool-result converter does the same to a `LocalDate`, so the offline reply
+      said "due ". `TaskView.dueDate` is a string now (the OpenAI model would have seen the
+      array too).
+    - "Can you delete task 4?" wasn't parsed (the polite prefix was case-sensitive), and "; then"
+      left "then" on the next clause.
+- OPEN_SOURCE_IDEAS.md: added esploro-group/regulus #96 (tests for the tool-confirmation round
+  trip). Re-checked llm-cassette #5 (and noted #3), fastagentic #36/#69 and citrus #2339, all
+  still open and unassigned. Repaired a garbled review note. As before, only GitHub search
+  reaches other repositories from here.
 
 ### 2027-01-01: spring-ai-support-bot day 1 (new project)
 - Issues: #125 (scaffold + article ingestion), #126 (offline models), #127 (RAG service + API),
