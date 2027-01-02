@@ -25,10 +25,15 @@ import org.springframework.ai.tool.annotation.ToolParam;
  */
 public class BoardTools {
 
-    /** A task as the model sees it: no timestamps or description, to keep prompts short. */
-    public record TaskView(long id, String title, Status status, Priority priority, LocalDate dueDate, boolean overdue) {
+    /**
+     * A task as the model sees it: no timestamps or description, to keep prompts short. The due
+     * date is a yyyy-MM-dd string because Spring AI's tool-result converter writes a
+     * {@code LocalDate} as an array ({@code [2027,1,10]}).
+     */
+    public record TaskView(long id, String title, Status status, Priority priority, String dueDate, boolean overdue) {
         static TaskView of(Task t) {
-            return new TaskView(t.id(), t.title(), t.status(), t.priority(), t.dueDate(), t.overdue());
+            return new TaskView(t.id(), t.title(), t.status(), t.priority(),
+                    t.dueDate() == null ? null : t.dueDate().toString(), t.overdue());
         }
     }
 

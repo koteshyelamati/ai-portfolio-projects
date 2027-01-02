@@ -50,7 +50,7 @@ class BoardToolsTest {
     void createsWithPriorityAndDueDate() {
         var created = (TaskResult) tools.createTask("Write notes", "high", "2027-01-10", null, context);
         assertThat(created.task().priority()).isEqualTo(Priority.HIGH);
-        assertThat(created.task().dueDate()).isEqualTo(LocalDate.of(2027, 1, 10));
+        assertThat(created.task().dueDate()).isEqualTo("2027-01-10");
         assertThat(created.task().status()).isEqualTo(Status.TODO);
         assertThat(log.entries().getFirst().arguments()).containsOnlyKeys("title", "priority", "dueDate");
     }
@@ -114,9 +114,9 @@ class BoardToolsTest {
     void theCallbackRunsTheToolFromJsonArguments() {
         ToolCallback move = Arrays.stream(ToolCallbacks.from(tools))
                 .filter(c -> c.getToolDefinition().name().equals("move_task")).findFirst().orElseThrow();
-        long id = board.create(new NewTask("a", null, null, null)).id();
+        long id = board.create(new NewTask("a", null, null, LocalDate.of(2027, 1, 10))).id();
         String result = move.call("{\"id\": " + id + ", \"status\": \"DONE\"}", context);
-        assertThat(result).contains("\"status\":\"DONE\"");
+        assertThat(result).contains("\"status\":\"DONE\"").contains("\"dueDate\":\"2027-01-10\"");
         assertThat(board.get(id).status()).isEqualTo(Status.DONE);
         assertThat(log.entries()).singleElement().extracting(ActionLog.Entry::tool).isEqualTo("move_task");
     }
