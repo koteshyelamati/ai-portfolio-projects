@@ -1,0 +1,23 @@
+{"message": "show overdue tasks", "setup": [{"title": "Late report", "dueInDays": -2}, {"title": "Future plan", "dueInDays": 5}], "mode": "ACTION", "tools": ["list_tasks"], "contains": "1 overdue task"}
+{"message": "What tasks are in progress?", "setup": [{"title": "Ship it", "status": "IN_PROGRESS"}, {"title": "Later"}], "mode": "ACTION", "tools": ["list_tasks"], "contains": "\u201cShip it\u201d"}
+{"message": "which tasks are done?", "setup": [{"title": "Later"}], "mode": "ACTION", "tools": ["list_tasks"], "contains": "no tasks in Done"}
+{"message": "what's on the board", "setup": [{"title": "a"}, {"title": "b"}], "mode": "ACTION", "tools": ["list_tasks"], "contains": "There are 2 tasks"}
+{"message": "show task 2", "setup": [{"title": "a"}, {"title": "Budget", "priority": "HIGH"}], "mode": "ACTION", "tools": ["get_task"], "contains": "2 \u201cBudget\u201d (To do, High priority)"}
+{"message": "Add a task called \"Write release notes\" due tomorrow with high priority", "mode": "ACTION", "tools": ["create_task"], "state": {"count": 1, "tasks": {"1": {"title": "Write release notes", "priority": "HIGH", "dueInDays": 1}}}}
+{"message": "create a new task: Update the runbook", "mode": "ACTION", "tools": ["create_task"], "state": {"count": 1, "tasks": {"1": {"title": "Update the runbook", "priority": "MEDIUM", "status": "TODO"}}}}
+{"message": "add task Renew the TLS certificate, low priority, due in 2 weeks", "mode": "ACTION", "tools": ["create_task"], "state": {"tasks": {"1": {"title": "Renew the TLS certificate", "priority": "LOW", "dueInDays": 14}}}}
+{"message": "add a task called \"Fix login and add tests\" due today", "mode": "ACTION", "tools": ["create_task"], "state": {"count": 1, "tasks": {"1": {"title": "Fix login and add tests", "dueInDays": 0}}}}
+{"message": "move task 1 to done", "setup": [{"title": "a"}], "mode": "ACTION", "tools": ["move_task"], "state": {"tasks": {"1": {"status": "DONE"}}}}
+{"message": "Mark #2 as in progress", "setup": [{"title": "a"}, {"title": "b"}], "mode": "ACTION", "tools": ["move_task"], "state": {"tasks": {"1": {"status": "TODO"}, "2": {"status": "IN_PROGRESS"}}}}
+{"message": "start task 1", "setup": [{"title": "a"}], "mode": "ACTION", "tools": ["move_task"], "state": {"tasks": {"1": {"status": "IN_PROGRESS"}}}}
+{"message": "please finish task 1", "setup": [{"title": "a", "status": "IN_PROGRESS"}], "mode": "ACTION", "tools": ["move_task"], "state": {"tasks": {"1": {"status": "DONE"}}}}
+{"message": "reopen task 1", "setup": [{"title": "a", "status": "DONE"}], "mode": "ACTION", "tools": ["move_task"], "state": {"tasks": {"1": {"status": "TODO"}}}}
+{"message": "delete task 1", "setup": [{"title": "Old report"}], "mode": "ACTION", "tools": ["delete_task"], "pending": true, "confirm": true, "state": {"count": 0}}
+{"message": "Can you delete task 2?", "setup": [{"title": "a"}, {"title": "b"}], "mode": "ACTION", "tools": ["delete_task"], "pending": true, "confirm": false, "state": {"count": 2}}
+{"message": "start task 1 and delete task 2", "setup": [{"title": "a"}, {"title": "b"}], "mode": "ACTION", "tools": ["move_task", "delete_task"], "pending": true, "confirm": true, "state": {"count": 1, "tasks": {"1": {"status": "IN_PROGRESS"}}}}
+{"message": "move task 9 to done", "setup": [{"title": "a"}], "mode": "ACTION", "tools": ["move_task"], "failed": 1, "contains": "no task 9", "state": {"tasks": {"1": {"status": "TODO"}}}}
+{"message": "delete task 9", "setup": [{"title": "a"}], "mode": "ACTION", "tools": ["delete_task"], "failed": 1, "pending": false, "contains": "no task 9", "state": {"count": 1}}
+{"message": "mark task 1 as blocked", "setup": [{"title": "a"}], "mode": "ACTION", "tools": [], "contains": "I can list tasks", "state": {"tasks": {"1": {"status": "TODO"}}}}
+{"message": "How do I delete a task?", "setup": [{"title": "a"}], "mode": "ANSWER", "tools": [], "state": {"count": 1}}
+{"message": "Can I restore a task after deleting it?", "setup": [{"title": "a"}], "mode": "ANSWER", "tools": [], "state": {"count": 1}}
+{"message": "Which tasks count as overdue?", "setup": [{"title": "a", "dueInDays": -1}], "mode": "ANSWER", "tools": []}
