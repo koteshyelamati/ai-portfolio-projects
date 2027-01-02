@@ -39,10 +39,16 @@ class BoardAgentConfig {
     BoardAgent boardAgent(TaskBoard board, BoardTools tools, PendingActions pending, Clock clock,
                           SupportBotProperties properties, ObjectProvider<ChatModel> chatModel,
                           ObjectProvider<ToolCallingManager> toolCallingManager) {
-        ChatModel model = "offline".equalsIgnoreCase(properties.llm())
-                ? new BoardCommandModel(new BoardCommandParser(() -> LocalDate.now(clock)),
-                        toolCallingManager.getIfAvailable(() -> ToolCallingManager.builder().build()))
-                : chatModel.getObject();
+        ChatModel model = boardModel(properties, chatModel, toolCallingManager, clock);
         return new BoardAgent(ChatClient.builder(model).build(), tools, pending, board, clock);
+    }
+
+    static ChatModel boardModel(SupportBotProperties properties, ObjectProvider<ChatModel> chatModel,
+                                ObjectProvider<ToolCallingManager> toolCallingManager, Clock clock) {
+        if ("offline".equalsIgnoreCase(properties.llm())) {
+            return new BoardCommandModel(new BoardCommandParser(() -> LocalDate.now(clock)),
+                    toolCallingManager.getIfAvailable(() -> ToolCallingManager.builder().build()));
+        }
+        return chatModel.getObject();
     }
 }
