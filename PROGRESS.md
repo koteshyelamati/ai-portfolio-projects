@@ -8,7 +8,7 @@ citations, plus Spring AI `@Tool` methods that list, show, create, move and dele
 springboot-angular-tasks (deletes wait for `POST /api/actions/{id}/confirm`). Rule-based
 routing between answers and actions, offline embedding, answer and tool-calling models (no
 API key needed), OpenAI behind the `openai` profile, and two evals in CI (33 questions, 23
-board cases). 145 tests. See `spring-ai-support-bot/README.md`.
+board cases). 148 tests. See `spring-ai-support-bot/README.md`.
 
 ### Finished projects
 
@@ -92,7 +92,7 @@ until `PIPELINE_DEPLOY_ROLE_ARN` is set (see `s3-glue-pipeline/deploy/DEPLOY.md`
     (with confirm, then a 404 on reuse). CI runs it with no board, with the in-memory board,
     and against springboot-angular-tasks built from the repo; both eval reports go to the job
     summary. All three ran locally before the push.
-  - **Tests:** 145 (from 48).
+  - **Tests:** 148 (from 48).
   - **Caught while building:**
     - A plain `RestClient.builder()` wrote `dueDate` as `[2027,1,10]`; `NewTask` now pins
       `yyyy-MM-dd`.

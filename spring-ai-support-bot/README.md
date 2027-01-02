@@ -152,7 +152,7 @@ Needs Java 21 and Maven.
 
 ```bash
 cd spring-ai-support-bot
-mvn verify                      # 145 tests including both evals (no API key needed)
+mvn verify                      # 148 tests including both evals (no API key needed)
 mvn spring-boot:run             # http://localhost:8080, offline models, no board
 ./scripts/smoke-test.sh         # health, articles, answer, follow-up, refusal, 400, command without a board
 ```
