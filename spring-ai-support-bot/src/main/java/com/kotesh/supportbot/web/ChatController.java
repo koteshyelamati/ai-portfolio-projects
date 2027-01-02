@@ -1,5 +1,6 @@
 package com.kotesh.supportbot.web;
 
+import com.kotesh.supportbot.chat.ChatService;
 import com.kotesh.supportbot.chat.SupportService;
 import com.kotesh.supportbot.knowledge.KnowledgeBase;
 import jakarta.validation.Valid;
@@ -23,26 +24,27 @@ class ChatController {
     record ChatRequest(@NotBlank @Size(max = 500) String question, @Size(max = 10) List<@Valid @NotNull TurnDto> history) {
     }
 
-    record KnowledgeBaseResponse(int sections, List<KnowledgeBase.Article> articles) {
+    record KnowledgeBaseResponse(int sections, List<KnowledgeBase.Article> articles, boolean boardConnected) {
     }
 
-    private final SupportService supportService;
+    private final ChatService chatService;
     private final KnowledgeBase knowledgeBase;
 
-    ChatController(SupportService supportService, KnowledgeBase knowledgeBase) {
-        this.supportService = supportService;
+    ChatController(ChatService chatService, KnowledgeBase knowledgeBase) {
+        this.chatService = chatService;
         this.knowledgeBase = knowledgeBase;
     }
 
+    /** A question (answered from the articles, with citations) or a command (run on the board). */
     @PostMapping("/chat")
-    SupportService.Answer chat(@Valid @RequestBody ChatRequest request) {
+    ChatService.Reply chat(@Valid @RequestBody ChatRequest request) {
         List<SupportService.Turn> history = request.history() == null ? List.of()
                 : request.history().stream().map(t -> new SupportService.Turn(t.role(), t.content())).toList();
-        return supportService.answer(request.question(), history);
+        return chatService.reply(request.question(), history);
     }
 
     @GetMapping("/articles")
     KnowledgeBaseResponse articles() {
-        return new KnowledgeBaseResponse(knowledgeBase.sectionCount(), knowledgeBase.articles());
+        return new KnowledgeBaseResponse(knowledgeBase.sectionCount(), knowledgeBase.articles(), chatService.boardConnected());
     }
 }

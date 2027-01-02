@@ -32,6 +32,7 @@ class ChatControllerTest {
     void answersWithCitations() throws Exception {
         chat("{\"question\": \"Can I restore a task after deleting it?\"}")
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.mode").value("ANSWER"))
                 .andExpect(jsonPath("$.grounded").value(true))
                 .andExpect(jsonPath("$.answer", containsString("cannot be restored")))
                 .andExpect(jsonPath("$.citations[0].source").value("tasks-and-statuses.md"))
@@ -83,6 +84,18 @@ class ChatControllerTest {
         chat("{\"question\": \"hi\", \"history\": [" + String.join(",", java.util.Collections.nCopies(11, turn)) + "]}")
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errors.history").exists());
+    }
+
+    @Test
+    void withoutABoardCommandsAreExplained() throws Exception {
+        chat("{\"question\": \"delete task 4\"}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.mode").value("ACTION"))
+                .andExpect(jsonPath("$.answer").value(com.kotesh.supportbot.chat.ChatService.NO_BOARD))
+                .andExpect(jsonPath("$.actions", hasSize(0)));
+        mvc.perform(post("/api/actions/abc/confirm").contentType(MediaType.APPLICATION_JSON).content("{\"approved\": true}"))
+                .andExpect(status().isNotFound());
+        mvc.perform(get("/api/articles")).andExpect(jsonPath("$.boardConnected").value(false));
     }
 
     @Test
